@@ -51,6 +51,23 @@ class Defender:
     dexterity_bonus_pct: float = 20
     body_armor: float = 52               # armor on every part except the head
     head_armor: float = 40
+    body_coverage_pct: float = 100       # chance a hit on a non-head part lands on armor
+    head_coverage_pct: float = 100       # chance a hit on the head lands on armor
+
+
+@dataclass(frozen=True)
+class ArmorSet:
+    """An armor set the defender can wear. Coverage is the % of a hit body part that the
+    armor protects, modeled as the chance that a hit on that part lands on armor."""
+    name: str = "Armor set"
+    body_armor: float = 0
+    body_coverage_pct: float = 100
+    head_armor: float = 0
+    head_coverage_pct: float = 100
+
+    def apply_to(self, defender: "Defender") -> "Defender":
+        return replace(defender, body_armor=self.body_armor, body_coverage_pct=self.body_coverage_pct,
+                       head_armor=self.head_armor, head_coverage_pct=self.head_coverage_pct)
 
 
 @dataclass(frozen=True)
@@ -65,6 +82,9 @@ class Weapon:
     bleed_proc_chance: Optional[float] = None      # % chance per hit to apply Bleed
     deadeye_damage_bonus: Optional[float] = None   # +% damage on head/throat/heart
     expose_crit_bonus: Optional[float] = None      # +% crit rate
+    damage_bonus_pct: Optional[float] = None       # weapon bonus such as Powerful / Specialist, additive
+    puncture_chance: Optional[float] = None        # % chance per hit to ignore armor completely
+    penetrate_bonus_pct: Optional[float] = None    # extra armor penetration %, added to the player's
 
     def key(self) -> dict:
         """Everything that affects the result (the name does not)."""
@@ -72,6 +92,13 @@ class Weapon:
         data.pop("name")
         return data
 
+
+# Armor sets offered in the app's dropdown. Edit this list to change the built-in presets
+# (the app also lets you edit the table while it is running).
+DEFAULT_ARMOR_SETS = [
+    ArmorSet("Default (body 52 / head 40)", 52, 100, 40, 100),
+    ArmorSet("No armor", 0, 0, 0, 0),
+]
 
 # Baseline weapon swapped in when the main weapon runs out of ammo.
 DEFAULT_FALLBACK = Weapon(
@@ -143,6 +170,10 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
     """Raise ValueError with a readable message if the inputs make no sense."""
     if defender.life < 1:
         raise ValueError("Defender life must be at least 1.")
+    if min(defender.body_armor, defender.head_armor) < 0:
+        raise ValueError("Armor values cannot be negative.")
+    if not (0 <= defender.body_coverage_pct <= 100 and 0 <= defender.head_coverage_pct <= 100):
+        raise ValueError("Armor coverage must be between 0 and 100.")
     if player.clip_count < 1:
         raise ValueError("Clip count must be at least 1.")
     if player.strength <= 0 or player.speed <= 0:
@@ -158,6 +189,10 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
             raise ValueError(f"{w.name}: weapon damage must be positive.")
     if weapon.bleed_proc_chance is not None and not 0 <= weapon.bleed_proc_chance <= 100:
         raise ValueError(f"{weapon.name}: bleed chance must be between 0 and 100.")
+    if weapon.penetrate_bonus_pct is not None and weapon.penetrate_bonus_pct < 0:
+        raise ValueError(f"{weapon.name}: penetrate cannot be negative.")
+    if weapon.puncture_chance is not None and not 0 <= weapon.puncture_chance <= 100:
+        raise ValueError(f"{weapon.name}: puncture chance must be between 0 and 100.")
 
 
 # ---------------------------------------------------------------------------
@@ -208,29 +243,51 @@ def compute_hit_probability(player: Player, defender: Defender, weapon_accuracy:
 
 def build_damage_outcomes(player: Player, defender: Defender, weapon_damage: float,
                           deadeye_damage_bonus: Optional[float],
-                          expose_crit_bonus: Optional[float]) -> list[DamageOutcome]:
-    """Distinct damage values per hit; Deadeye is folded into the critical parts."""
+                          expose_crit_bonus: Optional[float],
+                          weapon_damage_bonus: Optional[float] = None,
+                          puncture_chance: Optional[float] = None,
+                          penetrate_bonus_pct: Optional[float] = None) -> list[DamageOutcome]:
+    """Distinct damage values per hit; Deadeye is folded into the critical parts.
+
+    All damage bonuses are additive: player bonus + weapon bonus (Powerful etc.)
+    + Deadeye (head/throat/heart) + throat bonus (throat).
+
+    puncture_chance (%) is a per-hit chance to ignore armor entirely; it is separate
+    from the player's armor penetration %, which removes a share of armor on every hit.
+    penetrate_bonus_pct (the weapon's Penetrate) adds to that armor penetration %, capped at 100."""
     strength_effective = effective_stat(player.strength, player.strength_bonus_pct)
     defense_effective = effective_stat(defender.defense, defender.defense_bonus_pct)
     through = damage_through(strength_effective, defense_effective)
     crit_rate = (player.crit_rate_pct + (expose_crit_bonus or 0)) / 100
     crit_rate = min(1.0, max(0.0, crit_rate))
     deadeye = deadeye_damage_bonus or 0
+    puncture = min(1.0, max(0.0, (puncture_chance or 0) / 100))
 
     combined: dict[int, float] = {}
     for body_part, probability_percent, multiplier, is_critical in BODY_PARTS:
         class_probability = crit_rate if is_critical else 1 - crit_rate
         probability = class_probability * probability_percent / 100
         armor = defender.head_armor if body_part == "head" else defender.body_armor
-        armor *= (1 - player.armor_penetration_pct / 100)
+        penetration = min(100.0, max(0.0, player.armor_penetration_pct + (penetrate_bonus_pct or 0)))
+        armor *= (1 - penetration / 100)
         damage_modifier = (player.damage_bonus_pct
+                           + (weapon_damage_bonus or 0)
                            + (deadeye if is_critical else 0)
                            + (player.throat_damage_pct if body_part == "throat" else 0))
-        raw_damage = (base_damage_from_strength(strength_effective) * through
-                      * (weapon_damage / 10) * multiplier * (100 - armor) / 100
-                      * (1 + damage_modifier / 100))
-        damage = round(raw_damage)
-        combined[damage] = combined.get(damage, 0.0) + probability
+        # Coverage: chance the hit lands on armor at all. Puncture: chance to ignore armor
+        # completely. A hit is armored only if it is covered AND not punctured; the armor
+        # that applies is then reduced by penetration. Otherwise no armor applies.
+        coverage = (defender.head_coverage_pct if body_part == "head"
+                    else defender.body_coverage_pct) / 100
+        armored = (1 - puncture) * min(1.0, max(0.0, coverage))
+        for case_probability, case_armor in ((armored, armor), (1 - armored, 0.0)):
+            if case_probability <= 1e-12:
+                continue
+            raw_damage = (base_damage_from_strength(strength_effective) * through
+                          * (weapon_damage / 10) * multiplier * (100 - case_armor) / 100
+                          * (1 + damage_modifier / 100))
+            damage = round(raw_damage)
+            combined[damage] = combined.get(damage, 0.0) + probability * case_probability
     return [DamageOutcome(int(damage), probability)
             for damage, probability in sorted(combined.items())]
 
@@ -517,7 +574,8 @@ def run_combat(player: Player, defender: Defender, weapon: Weapon,
 
     damage_outcomes = build_damage_outcomes(
         player, defender, weapon.weapon_damage,
-        weapon.deadeye_damage_bonus, weapon.expose_crit_bonus)
+        weapon.deadeye_damage_bonus, weapon.expose_crit_bonus, weapon.damage_bonus_pct,
+        weapon.puncture_chance, weapon.penetrate_bonus_pct)
     ammo_outcomes = build_ammo_outcomes(player, weapon.rate_of_fire_min, weapon.rate_of_fire_max)
     hit_probability_value = compute_hit_probability(player, defender, weapon.weapon_accuracy)
     expected_damage = sum(o.damage * o.probability for o in damage_outcomes)

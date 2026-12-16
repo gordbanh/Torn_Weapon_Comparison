@@ -47,8 +47,6 @@ DEFENDER_FIELDS = [
     ("defense_bonus_pct", "Defense bonus %", None, 0.0, None, 1.0, "float"),
     ("dexterity", "Dexterity (base)", "Drives the attacker's hit chance.", 1, None, 10_000_000, "int"),
     ("dexterity_bonus_pct", "Dexterity bonus %", None, 0.0, None, 1.0, "float"),
-    ("body_armor", "Body armor", "Armor on every part except the head.", 0.0, 100.0, 1.0, "float"),
-    ("head_armor", "Head armor", None, 0.0, 100.0, 1.0, "float"),
 ]
 
 FALLBACK_FIELDS = [
@@ -61,7 +59,8 @@ FALLBACK_FIELDS = [
 
 WEAPON_COLUMNS = ["name", "weapon_damage", "weapon_accuracy", "rate_of_fire_min",
                   "rate_of_fire_max", "clip_size", "bleed_proc_chance",
-                  "deadeye_damage_bonus", "expose_crit_bonus"]
+                  "deadeye_damage_bonus", "expose_crit_bonus", "damage_bonus_pct", "puncture_chance",
+                  "penetrate_bonus_pct"]
 REQUIRED_WEAPON_COLUMNS = WEAPON_COLUMNS[1:6]
 INT_WEAPON_COLUMNS = ["rate_of_fire_min", "rate_of_fire_max", "clip_size"]
 
@@ -136,6 +135,9 @@ def parse_weapons(df: pd.DataFrame):
             bleed_proc_chance=optional("bleed_proc_chance"),
             deadeye_damage_bonus=optional("deadeye_damage_bonus"),
             expose_crit_bonus=optional("expose_crit_bonus"),
+            damage_bonus_pct=optional("damage_bonus_pct"),
+            puncture_chance=optional("puncture_chance"),
+            penetrate_bonus_pct=optional("penetrate_bonus_pct"),
         ))
     return weapons, errors
 
@@ -165,9 +167,55 @@ def apply_uploaded_settings():
                 df[column] = pd.to_numeric(df[column], errors="coerce")
             st.session_state["weapons_df"] = df
             st.session_state.pop("weapons_editor", None)
+        if data.get("armor_sets"):
+            armor_loaded = pd.DataFrame(data["armor_sets"], columns=ARMOR_COLUMNS)
+            for column in ARMOR_COLUMNS[1:]:
+                armor_loaded[column] = pd.to_numeric(armor_loaded[column], errors="coerce")
+            st.session_state["armor_sets_df"] = armor_loaded
+            st.session_state.pop("armor_editor", None)
+        if data.get("armor_choice"):
+            st.session_state["armor_choice"] = data["armor_choice"]
         st.session_state["settings_message"] = ("success", "Settings loaded.")
     except Exception as error:  # bad file: tell the user, change nothing else
         st.session_state["settings_message"] = ("error", f"Could not load that file: {error}")
+
+
+ARMOR_COLUMNS = ["name", "body_armor", "body_coverage_pct", "head_armor", "head_coverage_pct"]
+
+
+def armor_sets_to_df(sets) -> pd.DataFrame:
+    df = pd.DataFrame([asdict(a) for a in sets], columns=ARMOR_COLUMNS)
+    for column in ARMOR_COLUMNS[1:]:
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+    return df
+
+
+def parse_armor_sets(df: pd.DataFrame):
+    """Turn the armor table into ArmorSet objects. Returns (sets, errors)."""
+    sets, errors, seen = [], [], {}
+    for index, row in df.iterrows():
+        if row.isna().all():
+            continue
+        name = row["name"].strip() if isinstance(row["name"], str) and row["name"].strip() else ""
+        if not name:
+            errors.append(f"Armor row {index + 1}: give the set a name.")
+            continue
+        missing = [c for c in ARMOR_COLUMNS[1:] if pd.isna(row[c])]
+        if missing:
+            errors.append(f"{name}: fill in {', '.join(missing)}.")
+            continue
+        values = {c: float(row[c]) for c in ARMOR_COLUMNS[1:]}
+        if values["body_armor"] < 0 or values["head_armor"] < 0:
+            errors.append(f"{name}: armor cannot be negative.")
+            continue
+        if not (0 <= values["body_coverage_pct"] <= 100 and 0 <= values["head_coverage_pct"] <= 100):
+            errors.append(f"{name}: coverage must be between 0 and 100.")
+            continue
+        seen[name] = seen.get(name, 0) + 1
+        if seen[name] > 1:
+            name = f"{name} ({seen[name]})"
+        sets.append(tm.ArmorSet(name=name, **values))
+    return sets, errors
 
 
 # ---------------------------------------------------------------------------
@@ -223,6 +271,7 @@ def run_batch(tasks: dict, parallel: bool, progress) -> dict:
 # ---------------------------------------------------------------------------
 
 st.session_state.setdefault("weapons_df", weapons_to_df(tm.DEFAULT_WEAPONS))
+st.session_state.setdefault("armor_sets_df", armor_sets_to_df(tm.DEFAULT_ARMOR_SETS))
 
 with st.sidebar:
     st.header("Fight setup")
@@ -230,12 +279,43 @@ with st.sidebar:
         player_values = number_widgets("player", PLAYER_FIELDS, tm.Player())
     with st.expander("Defender (target)", expanded=True):
         defender_values = number_widgets("defender", DEFENDER_FIELDS, tm.Defender())
+        armor_select_slot = st.container()
+    with st.expander("Armor sets (edit)"):
+        st.caption("Armor is the armor value. Coverage % is the share of a hit body part the armor protects, "
+                   "treated as the chance a hit lands on armor. Head and body are separate; use the same numbers "
+                   "for both if your set has one value. Add rows with the + at the bottom.")
+        armor_df = st.data_editor(
+            st.session_state["armor_sets_df"], key="armor_editor", num_rows="dynamic",
+            hide_index=True, width="stretch",
+            column_config={
+                "name": st.column_config.TextColumn("Set"),
+                "body_armor": st.column_config.NumberColumn("Body armor", min_value=0.0, format="%.1f"),
+                "body_coverage_pct": st.column_config.NumberColumn(
+                    "Body cov %", min_value=0.0, max_value=100.0, format="%.1f"),
+                "head_armor": st.column_config.NumberColumn("Head armor", min_value=0.0, format="%.1f"),
+                "head_coverage_pct": st.column_config.NumberColumn(
+                    "Head cov %", min_value=0.0, max_value=100.0, format="%.1f"),
+            })
+        armor_sets, armor_errors = parse_armor_sets(armor_df)
+        for message in armor_errors:
+            st.error(message)
+    if not armor_sets:
+        armor_sets = list(tm.DEFAULT_ARMOR_SETS)
+        st.warning("No valid armor sets, so the built-in ones are being used.")
+    armor_names = [a.name for a in armor_sets]
+    if st.session_state.get("armor_choice") not in armor_names:
+        st.session_state.pop("armor_choice", None)
+    with armor_select_slot:
+        armor_choice = st.selectbox(
+            "Armor set", armor_names, key="armor_choice",
+            help="The defender wears this set. Add or edit sets under \"Armor sets (edit)\".")
+    chosen_armor = next(a for a in armor_sets if a.name == armor_choice)
     with st.expander("Fallback weapon (ammo ran out)"):
         st.caption("Swapped in when the main weapon is empty. No Bleed, Deadeye or Expose.")
         fallback_values = number_widgets("fb", FALLBACK_FIELDS, tm.DEFAULT_FALLBACK)
 
 player = tm.Player(**player_values)
-defender = tm.Defender(**defender_values)
+defender = chosen_armor.apply_to(tm.Defender(**defender_values))
 fallback = tm.Weapon(name="Fallback", **fallback_values)
 
 # ---------------------------------------------------------------------------
@@ -268,6 +348,15 @@ weapons_df = st.data_editor(
             "Deadeye %", min_value=0.0, format="%.1f", help="Extra damage on head, throat and heart."),
         "expose_crit_bonus": st.column_config.NumberColumn(
             "Expose %", min_value=0.0, format="%.1f", help="Extra critical hit rate."),
+        "damage_bonus_pct": st.column_config.NumberColumn(
+            "Damage bonus %", min_value=0.0, format="%.1f",
+            help="Weapon bonus such as Powerful or Specialist. Adds to your player Damage bonus %."),
+        "puncture_chance": st.column_config.NumberColumn(
+            "Puncture %", min_value=0.0, max_value=100.0, format="%.1f",
+            help="Chance per hit to ignore armor completely. Separate from Armor penetration % in the sidebar."),
+        "penetrate_bonus_pct": st.column_config.NumberColumn(
+            "Penetrate %", min_value=0.0, max_value=100.0, format="%.1f",
+            help="Extra armor penetration for this weapon. Adds to Armor penetration % in the sidebar (capped at 100% total)."),
     },
 )
 
@@ -327,7 +416,7 @@ if run_clicked:
                     "Direct damage per attack": result["direct_damage_per_attack"],
                     "Ammo depleted %": result["ammo_depletion_percent"],
                 })
-            st.session_state["results"] = {"rows": rows, "signature": signature}
+            st.session_state["results"] = {"rows": rows, "signature": signature, "armor": armor_choice}
 
 # ---------------------------------------------------------------------------
 # Results
@@ -347,6 +436,7 @@ if saved and saved["rows"]:
 
     top = results_df.iloc[0]
     st.success(f"Fastest kill: **{top['Weapon']}** at {top['Expected TTK']:.2f} expected turns.")
+    st.caption(f"Defender armor set: {saved.get('armor', 'n/a')}")
 
     styled = results_df.style.highlight_min(
         subset=["Expected TTK"], props="background-color: rgba(46, 160, 67, 0.35);")
@@ -396,7 +486,9 @@ if saved and saved["rows"]:
         else:
             outcomes = tm.build_damage_outcomes(
                 player, defender, selected.weapon_damage,
-                selected.deadeye_damage_bonus, selected.expose_crit_bonus)
+                selected.deadeye_damage_bonus, selected.expose_crit_bonus,
+                selected.damage_bonus_pct, selected.puncture_chance,
+                selected.penetrate_bonus_pct)
             st.caption("Damage of a single hit that lands, and how likely each value is.")
             st.dataframe(
                 pd.DataFrame({"Damage": [o.damage for o in outcomes],
@@ -416,6 +508,8 @@ with st.sidebar:
     settings_blob = json.dumps({
         "player": asdict(player),
         "defender": asdict(defender),
+        "armor_sets": df_records(armor_df),
+        "armor_choice": armor_choice,
         "fallback": fallback.key(),
         "weapons": df_records(weapons_df),
     }, indent=2)

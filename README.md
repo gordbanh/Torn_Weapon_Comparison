@@ -20,6 +20,15 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
   model, then add one line to `PLAYER_FIELDS` / `DEFENDER_FIELDS` in `app.py`.
 - New weapon bonus: add a field to `Weapon`, add its column to `WEAPON_COLUMNS` and the
   `column_config` in `app.py`, and read it in `parse_weapons`.
+- Damage bonuses are additive: player Damage bonus % + the weapon's Damage bonus % column
+  (Powerful, Specialist) + Deadeye on head/throat/heart.
+- Puncture is a per-hit chance to ignore armor completely. It is separate from the sidebar's
+  Armor penetration %, which removes a share of armor on every hit.
+- A weapon's Penetrate % adds to the sidebar's Armor penetration % (total capped at 100%).
+- Armor sets: pick one in the sidebar's Armor set dropdown; edit or add sets under "Armor sets (edit)".
+  Coverage % is the chance a hit on that body part lands on armor (otherwise no armor applies).
+  Edits last for the browser session; use Download settings to keep them, or edit `DEFAULT_ARMOR_SETS`
+  in `torn_model.py` to change the built-in presets for everyone.
 - Defaults live in the dataclasses and in `DEFAULT_WEAPONS` in `torn_model.py`.
 
 ## Notes
