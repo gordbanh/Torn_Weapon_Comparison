@@ -168,7 +168,12 @@ def apply_uploaded_settings():
             st.session_state["weapons_df"] = df
             st.session_state.pop("weapons_editor", None)
         if data.get("armor_sets"):
-            armor_loaded = pd.DataFrame(data["armor_sets"], columns=ARMOR_COLUMNS)
+            raw_armor = pd.DataFrame(data["armor_sets"])
+            if "body_coverage_pct" in raw_armor.columns:  # older file: one body and one head value
+                for part in tm.COVERAGE_PARTS:
+                    raw_armor[f"{part}_coverage_pct"] = (
+                        raw_armor["head_coverage_pct"] if part == "head" else raw_armor["body_coverage_pct"])
+            armor_loaded = raw_armor.reindex(columns=ARMOR_COLUMNS)
             for column in ARMOR_COLUMNS[1:]:
                 armor_loaded[column] = pd.to_numeric(armor_loaded[column], errors="coerce")
             st.session_state["armor_sets_df"] = armor_loaded
@@ -180,7 +185,8 @@ def apply_uploaded_settings():
         st.session_state["settings_message"] = ("error", f"Could not load that file: {error}")
 
 
-ARMOR_COLUMNS = ["name", "body_armor", "body_coverage_pct", "head_armor", "head_coverage_pct"]
+COVERAGE_COLUMNS = [f"{part}_coverage_pct" for part in tm.COVERAGE_PARTS]
+ARMOR_COLUMNS = ["name", "body_armor", "head_armor"] + COVERAGE_COLUMNS
 
 
 def armor_sets_to_df(sets) -> pd.DataFrame:
@@ -208,7 +214,7 @@ def parse_armor_sets(df: pd.DataFrame):
         if values["body_armor"] < 0 or values["head_armor"] < 0:
             errors.append(f"{name}: armor cannot be negative.")
             continue
-        if not (0 <= values["body_coverage_pct"] <= 100 and 0 <= values["head_coverage_pct"] <= 100):
+        if any(not 0 <= values[c] <= 100 for c in COVERAGE_COLUMNS):
             errors.append(f"{name}: coverage must be between 0 and 100.")
             continue
         seen[name] = seen.get(name, 0) + 1
@@ -280,42 +286,11 @@ with st.sidebar:
     with st.expander("Defender (target)", expanded=True):
         defender_values = number_widgets("defender", DEFENDER_FIELDS, tm.Defender())
         armor_select_slot = st.container()
-    with st.expander("Armor sets (edit)"):
-        st.caption("Armor is the armor value. Coverage % is the share of a hit body part the armor protects, "
-                   "treated as the chance a hit lands on armor. Head and body are separate; use the same numbers "
-                   "for both if your set has one value. Add rows with the + at the bottom.")
-        armor_df = st.data_editor(
-            st.session_state["armor_sets_df"], key="armor_editor", num_rows="dynamic",
-            hide_index=True, width="stretch",
-            column_config={
-                "name": st.column_config.TextColumn("Set"),
-                "body_armor": st.column_config.NumberColumn("Body armor", min_value=0.0, format="%.1f"),
-                "body_coverage_pct": st.column_config.NumberColumn(
-                    "Body cov %", min_value=0.0, max_value=100.0, format="%.1f"),
-                "head_armor": st.column_config.NumberColumn("Head armor", min_value=0.0, format="%.1f"),
-                "head_coverage_pct": st.column_config.NumberColumn(
-                    "Head cov %", min_value=0.0, max_value=100.0, format="%.1f"),
-            })
-        armor_sets, armor_errors = parse_armor_sets(armor_df)
-        for message in armor_errors:
-            st.error(message)
-    if not armor_sets:
-        armor_sets = list(tm.DEFAULT_ARMOR_SETS)
-        st.warning("No valid armor sets, so the built-in ones are being used.")
-    armor_names = [a.name for a in armor_sets]
-    if st.session_state.get("armor_choice") not in armor_names:
-        st.session_state.pop("armor_choice", None)
-    with armor_select_slot:
-        armor_choice = st.selectbox(
-            "Armor set", armor_names, key="armor_choice",
-            help="The defender wears this set. Add or edit sets under \"Armor sets (edit)\".")
-    chosen_armor = next(a for a in armor_sets if a.name == armor_choice)
     with st.expander("Fallback weapon (ammo ran out)"):
         st.caption("Swapped in when the main weapon is empty. No Bleed, Deadeye or Expose.")
         fallback_values = number_widgets("fb", FALLBACK_FIELDS, tm.DEFAULT_FALLBACK)
 
 player = tm.Player(**player_values)
-defender = chosen_armor.apply_to(tm.Defender(**defender_values))
 fallback = tm.Weapon(name="Fallback", **fallback_values)
 
 # ---------------------------------------------------------------------------
@@ -324,6 +299,40 @@ fallback = tm.Weapon(name="Fallback", **fallback_values)
 
 st.title("🎯 Torn weapon calculator")
 st.caption("Bleed / Deadeye / Expose. Edit the table, hit Calculate, and compare expected turns to kill.")
+
+with st.expander("Armor sets (edit)"):
+    st.caption("One row per armor set. Armor is the armor value; coverage % is how much of each body part the "
+               "armor protects, treated as the chance a hit on that part lands on armor (left and right limbs "
+               "share a value). Pick the set to fight against with the Armor set dropdown in the sidebar. "
+               "Add rows with the + at the bottom of the table.")
+    armor_column_config = {
+        "name": st.column_config.TextColumn("Set"),
+        "body_armor": st.column_config.NumberColumn(
+            "Body armor", min_value=0.0, format="%.1f", help="Armor on every part except the head."),
+        "head_armor": st.column_config.NumberColumn("Head armor", min_value=0.0, format="%.1f"),
+    }
+    for part in tm.COVERAGE_PARTS:
+        armor_column_config[f"{part}_coverage_pct"] = st.column_config.NumberColumn(
+            f"{part.title()} cov %", min_value=0.0, max_value=100.0, format="%.1f",
+            help=f"Chance a hit on the {part} lands on armor.")
+    armor_df = st.data_editor(
+        st.session_state["armor_sets_df"], key="armor_editor", num_rows="dynamic",
+        hide_index=True, width="stretch", column_config=armor_column_config)
+    armor_sets, armor_errors = parse_armor_sets(armor_df)
+    for message in armor_errors:
+        st.error(message)
+if not armor_sets:
+    armor_sets = list(tm.DEFAULT_ARMOR_SETS)
+    st.warning("No valid armor sets, so the built-in ones are being used.")
+armor_names = [a.name for a in armor_sets]
+if st.session_state.get("armor_choice") not in armor_names:
+    st.session_state.pop("armor_choice", None)
+with armor_select_slot:
+    armor_choice = st.selectbox(
+        "Armor set", armor_names, key="armor_choice",
+        help="The defender wears this set. Add or edit sets in the \"Armor sets (edit)\" section on the main page.")
+chosen_armor = next(a for a in armor_sets if a.name == armor_choice)
+defender = chosen_armor.apply_to(tm.Defender(**defender_values))
 
 st.subheader("Weapons")
 st.caption("One row per weapon. Leave Bleed, Deadeye or Expose blank if the weapon does not have it. "
@@ -345,7 +354,7 @@ weapons_df = st.data_editor(
         "bleed_proc_chance": st.column_config.NumberColumn(
             "Bleed %", min_value=0.0, max_value=100.0, format="%.1f", help="Chance per hit to apply Bleed."),
         "deadeye_damage_bonus": st.column_config.NumberColumn(
-            "Deadeye %", min_value=0.0, format="%.1f", help="Extra damage on head, throat and heart."),
+            "Deadeye %", min_value=0.0, format="%.1f", help="Multiplies critical hit damage (head, throat, heart). 100 = double."),
         "expose_crit_bonus": st.column_config.NumberColumn(
             "Expose %", min_value=0.0, format="%.1f", help="Extra critical hit rate."),
         "damage_bonus_pct": st.column_config.NumberColumn(

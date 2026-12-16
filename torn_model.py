@@ -51,23 +51,57 @@ class Defender:
     dexterity_bonus_pct: float = 20
     body_armor: float = 52               # armor on every part except the head
     head_armor: float = 40
-    body_coverage_pct: float = 100       # chance a hit on a non-head part lands on armor
-    head_coverage_pct: float = 100       # chance a hit on the head lands on armor
+    # Coverage per body part: the chance a hit on that part lands on armor (left/right share a value)
+    head_coverage_pct: float = 100
+    throat_coverage_pct: float = 100
+    heart_coverage_pct: float = 100
+    chest_coverage_pct: float = 100
+    stomach_coverage_pct: float = 100
+    groin_coverage_pct: float = 100
+    arm_coverage_pct: float = 100
+    hand_coverage_pct: float = 100
+    leg_coverage_pct: float = 100
+    foot_coverage_pct: float = 100
 
 
 @dataclass(frozen=True)
 class ArmorSet:
-    """An armor set the defender can wear. Coverage is the % of a hit body part that the
-    armor protects, modeled as the chance that a hit on that part lands on armor."""
+    """An armor set the defender can wear.
+
+    Coverage is the % of a hit body part that the armor protects, modeled as the chance
+    that a hit on that part lands on armor. Left and right limbs share one value."""
     name: str = "Armor set"
-    body_armor: float = 0
-    body_coverage_pct: float = 100
+    body_armor: float = 0                # armor on every part except the head
     head_armor: float = 0
     head_coverage_pct: float = 100
+    throat_coverage_pct: float = 100
+    heart_coverage_pct: float = 100
+    chest_coverage_pct: float = 100
+    stomach_coverage_pct: float = 100
+    groin_coverage_pct: float = 100
+    arm_coverage_pct: float = 100
+    hand_coverage_pct: float = 100
+    leg_coverage_pct: float = 100
+    foot_coverage_pct: float = 100
 
     def apply_to(self, defender: "Defender") -> "Defender":
-        return replace(defender, body_armor=self.body_armor, body_coverage_pct=self.body_coverage_pct,
-                       head_armor=self.head_armor, head_coverage_pct=self.head_coverage_pct)
+        values = asdict(self)
+        values.pop("name")
+        return replace(defender, **values)
+
+
+COVERAGE_PARTS = ["head", "throat", "heart", "chest", "stomach", "groin", "arm", "hand", "leg", "foot"]
+
+
+def uniform_coverage(percent: float) -> dict:
+    """{'head_coverage_pct': percent, ...} for every part, handy when defining armor sets."""
+    return {f"{part}_coverage_pct": percent for part in COVERAGE_PARTS}
+
+
+def coverage_for(defender: "Defender", body_part: str) -> float:
+    """Coverage % of a BODY_PARTS entry ('left arm' and 'right arm' share the 'arm' value)."""
+    key = body_part.replace("left ", "").replace("right ", "")
+    return getattr(defender, f"{key}_coverage_pct")
 
 
 @dataclass(frozen=True)
@@ -96,8 +130,22 @@ class Weapon:
 # Armor sets offered in the app's dropdown. Edit this list to change the built-in presets
 # (the app also lets you edit the table while it is running).
 DEFAULT_ARMOR_SETS = [
-    ArmorSet("Default (body 52 / head 40)", 52, 100, 40, 100),
-    ArmorSet("No armor", 0, 0, 0, 0),
+    ArmorSet("Riot", body_armor=47.5, head_armor=37.5,
+             head_coverage_pct=99.61, throat_coverage_pct=79.06, heart_coverage_pct=100, chest_coverage_pct=100, stomach_coverage_pct=100, groin_coverage_pct=100, arm_coverage_pct=100, hand_coverage_pct=100, leg_coverage_pct=100, foot_coverage_pct=100),
+    ArmorSet("Assault", body_armor=48.5, head_armor=48.5,
+             head_coverage_pct=66.53, throat_coverage_pct=81.16, heart_coverage_pct=100, chest_coverage_pct=100, stomach_coverage_pct=100, groin_coverage_pct=100, arm_coverage_pct=100, hand_coverage_pct=100, leg_coverage_pct=100, foot_coverage_pct=100),
+    ArmorSet("Marauder", body_armor=54.5, head_armor=42.5,
+             head_coverage_pct=100, throat_coverage_pct=84.72, heart_coverage_pct=100, chest_coverage_pct=100, stomach_coverage_pct=100, groin_coverage_pct=100, arm_coverage_pct=100, hand_coverage_pct=100, leg_coverage_pct=96.69, foot_coverage_pct=100),
+    ArmorSet("Sentinel", body_armor=55.5, head_armor=55.5,
+             head_coverage_pct=74.24, throat_coverage_pct=95.91, heart_coverage_pct=100, chest_coverage_pct=100, stomach_coverage_pct=100, groin_coverage_pct=100, arm_coverage_pct=100, hand_coverage_pct=100, leg_coverage_pct=100, foot_coverage_pct=100),
+    ArmorSet("Vanguard", body_armor=50.5, head_armor=50.5,
+             head_coverage_pct=39.6, throat_coverage_pct=83.53, heart_coverage_pct=100, chest_coverage_pct=100, stomach_coverage_pct=100, groin_coverage_pct=99.07, arm_coverage_pct=100, hand_coverage_pct=100, leg_coverage_pct=100, foot_coverage_pct=100),
+    ArmorSet("Delta", body_armor=51.5, head_armor=51.5,
+             head_coverage_pct=27.13, throat_coverage_pct=88.81, heart_coverage_pct=100, chest_coverage_pct=100, stomach_coverage_pct=100, groin_coverage_pct=100, arm_coverage_pct=100, hand_coverage_pct=100, leg_coverage_pct=100, foot_coverage_pct=100),
+    ArmorSet("EOD", body_armor=57.5, head_armor=57.5,
+             head_coverage_pct=100, throat_coverage_pct=100, heart_coverage_pct=100, chest_coverage_pct=100, stomach_coverage_pct=100, groin_coverage_pct=100, arm_coverage_pct=100, hand_coverage_pct=100, leg_coverage_pct=100, foot_coverage_pct=100),
+    ArmorSet("Default (body 52 / head 40)", 52, 40, **uniform_coverage(100)),   # the original notebook setup
+    ArmorSet("No armor", 0, 0, **uniform_coverage(0)),
 ]
 
 # Baseline weapon swapped in when the main weapon runs out of ammo.
@@ -172,7 +220,7 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError("Defender life must be at least 1.")
     if min(defender.body_armor, defender.head_armor) < 0:
         raise ValueError("Armor values cannot be negative.")
-    if not (0 <= defender.body_coverage_pct <= 100 and 0 <= defender.head_coverage_pct <= 100):
+    if any(not 0 <= getattr(defender, f"{part}_coverage_pct") <= 100 for part in COVERAGE_PARTS):
         raise ValueError("Armor coverage must be between 0 and 100.")
     if player.clip_count < 1:
         raise ValueError("Clip count must be at least 1.")
@@ -249,8 +297,9 @@ def build_damage_outcomes(player: Player, defender: Defender, weapon_damage: flo
                           penetrate_bonus_pct: Optional[float] = None) -> list[DamageOutcome]:
     """Distinct damage values per hit; Deadeye is folded into the critical parts.
 
-    All damage bonuses are additive: player bonus + weapon bonus (Powerful etc.)
-    + Deadeye (head/throat/heart) + throat bonus (throat).
+    Damage bonuses are additive with each other: player bonus + weapon bonus (Powerful etc.)
+    + throat bonus (throat only). Deadeye is separate and multiplicative: it multiplies the
+    critical damage multiplier, so head/throat/heart hits get x(1 + Deadeye/100) on top.
 
     puncture_chance (%) is a per-hit chance to ignore armor entirely; it is separate
     from the player's armor penetration %, which removes a share of armor on every hit.
@@ -272,20 +321,20 @@ def build_damage_outcomes(player: Player, defender: Defender, weapon_damage: flo
         armor *= (1 - penetration / 100)
         damage_modifier = (player.damage_bonus_pct
                            + (weapon_damage_bonus or 0)
-                           + (deadeye if is_critical else 0)
                            + (player.throat_damage_pct if body_part == "throat" else 0))
+        # Deadeye multiplies the critical damage multiplier (head, throat, heart only).
+        deadeye_multiplier = (1 + deadeye / 100) if is_critical else 1.0
         # Coverage: chance the hit lands on armor at all. Puncture: chance to ignore armor
         # completely. A hit is armored only if it is covered AND not punctured; the armor
         # that applies is then reduced by penetration. Otherwise no armor applies.
-        coverage = (defender.head_coverage_pct if body_part == "head"
-                    else defender.body_coverage_pct) / 100
+        coverage = coverage_for(defender, body_part) / 100
         armored = (1 - puncture) * min(1.0, max(0.0, coverage))
         for case_probability, case_armor in ((armored, armor), (1 - armored, 0.0)):
             if case_probability <= 1e-12:
                 continue
             raw_damage = (base_damage_from_strength(strength_effective) * through
                           * (weapon_damage / 10) * multiplier * (100 - case_armor) / 100
-                          * (1 + damage_modifier / 100))
+                          * (1 + damage_modifier / 100) * deadeye_multiplier)
             damage = round(raw_damage)
             combined[damage] = combined.get(damage, 0.0) + probability * case_probability
     return [DamageOutcome(int(damage), probability)
