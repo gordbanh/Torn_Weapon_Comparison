@@ -20,6 +20,7 @@ import pandas as pd
 import streamlit as st
 
 import torn_model as tm
+from weapon_presets import WEAPON_PRESETS
 
 st.set_page_config(page_title="Torn weapon calculator", page_icon="🎯", layout="wide")
 
@@ -28,9 +29,9 @@ st.set_page_config(page_title="Torn weapon calculator", page_icon="🎯", layout
 # ---------------------------------------------------------------------------
 
 PLAYER_FIELDS = [
-    ("strength", "Strength (base)", "Battle stat before bonuses.", 1, None, 10_000_000, "int"),
+    ("strength", "Strength (base)", "Battle stat before bonuses.", 1, None, 10_000_000, "bigint"),
     ("strength_bonus_pct", "Strength bonus %", "Passive + faction etc.", 0.0, None, 1.0, "float"),
-    ("speed", "Speed (base)", "Battle stat before bonuses. Drives hit chance.", 1, None, 10_000_000, "int"),
+    ("speed", "Speed (base)", "Battle stat before bonuses. Drives hit chance.", 1, None, 10_000_000, "bigint"),
     ("speed_bonus_pct", "Speed bonus %", None, 0.0, None, 1.0, "float"),
     ("accuracy_bonus", "Accuracy bonus", "Flat points added to the weapon's accuracy.", 0.0, None, 0.5, "float"),
     ("damage_bonus_pct", "Damage bonus %", "Mastery + weapon exp + education + property + faction.", 0.0, None, 1.0, "float"),
@@ -42,10 +43,10 @@ PLAYER_FIELDS = [
 ]
 
 DEFENDER_FIELDS = [
-    ("life", "Life", None, 1, None, 250, "int"),
-    ("defense", "Defense (base)", None, 1, None, 10_000_000, "int"),
+    ("life", "Life", None, 1, None, 250, "bigint"),
+    ("defense", "Defense (base)", None, 1, None, 10_000_000, "bigint"),
     ("defense_bonus_pct", "Defense bonus %", None, 0.0, None, 1.0, "float"),
-    ("dexterity", "Dexterity (base)", "Drives the attacker's hit chance.", 1, None, 10_000_000, "int"),
+    ("dexterity", "Dexterity (base)", "Drives the attacker's hit chance.", 1, None, 10_000_000, "bigint"),
     ("dexterity_bonus_pct", "Dexterity bonus %", None, 0.0, None, 1.0, "float"),
 ]
 
@@ -57,11 +58,13 @@ FALLBACK_FIELDS = [
     ("clip_size", "Clip size", None, 1, None, 1, "int"),
 ]
 
-WEAPON_COLUMNS = ["name", "weapon_damage", "weapon_accuracy", "rate_of_fire_min",
-                  "rate_of_fire_max", "clip_size", "bleed_proc_chance",
-                  "deadeye_damage_bonus", "expose_crit_bonus", "damage_bonus_pct", "puncture_chance",
-                  "penetrate_bonus_pct"]
-REQUIRED_WEAPON_COLUMNS = WEAPON_COLUMNS[1:6]
+TEXT_WEAPON_COLUMNS = ["name", "base_weapon"]
+NUMERIC_WEAPON_COLUMNS = ["weapon_damage", "weapon_accuracy", "rate_of_fire_min",
+                          "rate_of_fire_max", "clip_size", "bleed_proc_chance",
+                          "deadeye_damage_bonus", "expose_crit_bonus", "damage_bonus_pct", "puncture_chance",
+                          "penetrate_bonus_pct"]
+WEAPON_COLUMNS = TEXT_WEAPON_COLUMNS + NUMERIC_WEAPON_COLUMNS
+REQUIRED_WEAPON_COLUMNS = NUMERIC_WEAPON_COLUMNS[:5]
 INT_WEAPON_COLUMNS = ["rate_of_fire_min", "rate_of_fire_max", "clip_size"]
 
 
@@ -69,13 +72,48 @@ INT_WEAPON_COLUMNS = ["rate_of_fire_min", "rate_of_fire_max", "clip_size"]
 # Widgets
 # ---------------------------------------------------------------------------
 
+def parse_big_int(text) -> int:
+    """'100,000,000' (or '1e8', or '100 000 000') -> 100000000. Raises ValueError if it is not a number."""
+    return int(float(str(text).replace(",", "").replace(" ", "").replace("_", "")))
+
+
+def set_big_int_state(key: str, number: int) -> None:
+    st.session_state[key] = st.session_state[f"{key}__last"] = f"{int(number):,}"
+
+
+def big_int_input(label: str, key: str, default: int, help_text, min_value: int) -> int:
+    """A text box that shows and accepts thousands separators (number_input cannot show commas).
+
+    Typing a valid number reformats it with commas; typing something invalid reverts to the
+    last valid value."""
+    state = st.session_state
+    last_key = f"{key}__last"
+    if not isinstance(state.get(key), str):
+        state[key] = f"{int(state.get(key, default)):,}"
+    state.setdefault(last_key, state[key])
+
+    def normalize():
+        try:
+            number = parse_big_int(state[key])
+            if number < min_value:
+                raise ValueError
+            state[key] = state[last_key] = f"{number:,}"
+        except (ValueError, OverflowError):
+            state[key] = state[last_key]
+
+    st.text_input(label, key=key, help=help_text, on_change=normalize)
+    return parse_big_int(state[last_key])
+
+
 def number_widgets(prefix: str, fields, defaults) -> dict:
-    """Render one number_input per field and return {attribute: value}."""
+    """Render one input per field and return {attribute: value}."""
     values = {}
     for attr, label, help_text, min_value, max_value, step, kind in fields:
         default = getattr(defaults, attr)
         key = f"{prefix}_{attr}"
-        if kind == "int":
+        if kind == "bigint":
+            values[attr] = big_int_input(label, key, int(default), help_text, int(min_value))
+        elif kind == "int":
             args = dict(min_value=int(min_value), step=int(step), format="%d")
             if max_value is not None:
                 args["max_value"] = int(max_value)
@@ -90,11 +128,44 @@ def number_widgets(prefix: str, fields, defaults) -> dict:
     return values
 
 
-def weapons_to_df(weapons) -> pd.DataFrame:
-    df = pd.DataFrame([asdict(w) for w in weapons], columns=WEAPON_COLUMNS)
-    for column in WEAPON_COLUMNS[1:]:
+def clean_weapons_df(df: pd.DataFrame) -> pd.DataFrame:
+    """Give a weapons table the expected columns and types (also for older settings files)."""
+    df = df.reindex(columns=WEAPON_COLUMNS)
+    for column in NUMERIC_WEAPON_COLUMNS:
         df[column] = pd.to_numeric(df[column], errors="coerce")
+    df["name"] = df["name"].astype(object)
+    df["base_weapon"] = df["base_weapon"].where(df["base_weapon"].isin(WEAPON_PRESETS.keys()), None).astype(object)
     return df
+
+
+def weapons_to_df(weapons) -> pd.DataFrame:
+    return clean_weapons_df(pd.DataFrame([asdict(w) for w in weapons]))
+
+
+def apply_weapon_presets(edited: pd.DataFrame, base: pd.DataFrame):
+    """Fill rate of fire and clip size for rows whose Base weapon was just changed.
+
+    `base` is the table the editor was given, `edited` what it returned. Only rows whose base
+    weapon differs from `base` are touched, so cells edited by hand afterwards are kept.
+    Returns (new table, whether anything changed)."""
+    df = edited.copy()
+    changed = False
+    for index in df.index:
+        preset = df.at[index, "base_weapon"]
+        if not isinstance(preset, str) or preset not in WEAPON_PRESETS:
+            continue
+        previous = base.at[index, "base_weapon"] if index in base.index else None
+        if isinstance(previous, str) and previous == preset:
+            continue
+        rof_min, rof_max, clip_size, _ammo = WEAPON_PRESETS[preset]
+        df.at[index, "rate_of_fire_min"] = rof_min
+        df.at[index, "rate_of_fire_max"] = rof_max
+        df.at[index, "clip_size"] = clip_size
+        name = df.at[index, "name"]
+        if not isinstance(name, str) or not name.strip() or name == previous:
+            df.at[index, "name"] = preset
+        changed = True
+    return df, changed
 
 
 def df_records(df: pd.DataFrame) -> list[dict]:
@@ -125,8 +196,10 @@ def parse_weapons(df: pd.DataFrame):
         def optional(column):
             return None if pd.isna(row[column]) else float(row[column])
 
+        base_weapon = row["base_weapon"] if isinstance(row["base_weapon"], str) else None
         weapons.append(tm.Weapon(
             name=name,
+            base_weapon=base_weapon,
             weapon_damage=float(row["weapon_damage"]),
             weapon_accuracy=float(row["weapon_accuracy"]),
             rate_of_fire_min=int(row["rate_of_fire_min"]),
@@ -158,15 +231,16 @@ def apply_uploaded_settings():
                 ("player", PLAYER_FIELDS, tm.Player(), "player"),
                 ("defender", DEFENDER_FIELDS, tm.Defender(), "defender"),
                 ("fb", FALLBACK_FIELDS, tm.DEFAULT_FALLBACK, "fallback")):
-            for attr, *_ in fields:
+            for attr, _label, _help, _min, _max, _step, kind in fields:
                 if attr in data.get(section, {}):
-                    st.session_state[f"{prefix}_{attr}"] = type(getattr(defaults, attr))(data[section][attr])
+                    key = f"{prefix}_{attr}"
+                    if kind == "bigint":
+                        set_big_int_state(key, int(data[section][attr]))
+                    else:
+                        st.session_state[key] = type(getattr(defaults, attr))(data[section][attr])
         if data.get("weapons"):
-            df = pd.DataFrame(data["weapons"], columns=WEAPON_COLUMNS)
-            for column in WEAPON_COLUMNS[1:]:
-                df[column] = pd.to_numeric(df[column], errors="coerce")
-            st.session_state["weapons_df"] = df
-            st.session_state.pop("weapons_editor", None)
+            st.session_state["weapons_df"] = clean_weapons_df(pd.DataFrame(data["weapons"]))
+            st.session_state["weapons_version"] = st.session_state.get("weapons_version", 0) + 1
         if data.get("armor_sets"):
             raw_armor = pd.DataFrame(data["armor_sets"])
             if "body_coverage_pct" in raw_armor.columns:  # older file: one body and one head value
@@ -277,6 +351,7 @@ def run_batch(tasks: dict, parallel: bool, progress) -> dict:
 # ---------------------------------------------------------------------------
 
 st.session_state.setdefault("weapons_df", weapons_to_df(tm.DEFAULT_WEAPONS))
+st.session_state.setdefault("weapons_version", 0)
 st.session_state.setdefault("armor_sets_df", armor_sets_to_df(tm.DEFAULT_ARMOR_SETS))
 
 with st.sidebar:
@@ -335,22 +410,27 @@ chosen_armor = next(a for a in armor_sets if a.name == armor_choice)
 defender = chosen_armor.apply_to(tm.Defender(**defender_values))
 
 st.subheader("Weapons")
-st.caption("One row per weapon. Leave Bleed, Deadeye or Expose blank if the weapon does not have it. "
+st.caption("One row per weapon. Pick a Base weapon to fill in its rate of fire and clip size, then change "
+           "any cell by hand if you need to. Damage and accuracy are not filled in. "
+           "Leave Bleed, Deadeye or Expose blank if the weapon does not have it. "
            "Use the + at the bottom of the table to add rows, or select a row and press Delete.")
 
 weapons_df = st.data_editor(
     st.session_state["weapons_df"],
-    key="weapons_editor",
+    key=f"weapons_editor_{st.session_state['weapons_version']}",
     num_rows="dynamic",
     hide_index=True,
     width="stretch",
     column_config={
-        "name": st.column_config.TextColumn("Weapon"),
+        "name": st.column_config.TextColumn("Weapon", help="Any label you like."),
+        "base_weapon": st.column_config.SelectboxColumn(
+            "Base weapon", options=list(WEAPON_PRESETS), required=False,
+            help="Choose a weapon to fill in Rate of fire and Clip size. You can still edit those cells."),
         "weapon_damage": st.column_config.NumberColumn("Damage", min_value=0.1, format="%.2f"),
         "weapon_accuracy": st.column_config.NumberColumn("Accuracy", min_value=0.0, format="%.2f"),
-        "rate_of_fire_min": st.column_config.NumberColumn("RoF min", min_value=1, step=1, format="%d"),
-        "rate_of_fire_max": st.column_config.NumberColumn("RoF max", min_value=1, step=1, format="%d"),
-        "clip_size": st.column_config.NumberColumn("Clip size", min_value=1, step=1, format="%d"),
+        "rate_of_fire_min": st.column_config.NumberColumn("RoF min", min_value=1, step=1, format="%,d"),
+        "rate_of_fire_max": st.column_config.NumberColumn("RoF max", min_value=1, step=1, format="%,d"),
+        "clip_size": st.column_config.NumberColumn("Clip size", min_value=1, step=1, format="%,d"),
         "bleed_proc_chance": st.column_config.NumberColumn(
             "Bleed %", min_value=0.0, max_value=100.0, format="%.1f", help="Chance per hit to apply Bleed."),
         "deadeye_damage_bonus": st.column_config.NumberColumn(
@@ -368,6 +448,12 @@ weapons_df = st.data_editor(
             help="Extra armor penetration for this weapon. Adds to Armor penetration % in the sidebar (capped at 100% total)."),
     },
 )
+
+weapons_filled, presets_applied = apply_weapon_presets(weapons_df, st.session_state["weapons_df"])
+if presets_applied:
+    st.session_state["weapons_df"] = weapons_filled
+    st.session_state["weapons_version"] += 1
+    st.rerun()
 
 options_left, options_right = st.columns(2)
 with options_left:
@@ -457,9 +543,9 @@ if saved and saved["rows"]:
             "Score": st.column_config.NumberColumn(
                 "Score", format="%.1f", help="100 x best TTK / this TTK. The best weapon scores 100."),
             "Hit chance %": st.column_config.NumberColumn(format="%.1f"),
-            "Avg damage per hit": st.column_config.NumberColumn(format="%.1f"),
+            "Avg damage per hit": st.column_config.NumberColumn(format="%,.1f"),
             "Direct damage per attack": st.column_config.NumberColumn(
-                format="%.1f", help="Hit chance x average damage per hit. Ignores Bleed damage."),
+                format="%,.1f", help="Hit chance x average damage per hit. Ignores Bleed damage."),
             "Ammo depleted %": st.column_config.NumberColumn(
                 format="%.2f", help="Chance the weapon runs out of ammo before the kill."),
         })
@@ -503,7 +589,8 @@ if saved and saved["rows"]:
                 pd.DataFrame({"Damage": [o.damage for o in outcomes],
                               "Probability %": [o.probability * 100 for o in outcomes]}),
                 hide_index=True,
-                column_config={"Probability %": st.column_config.NumberColumn(format="%.2f")})
+                column_config={"Damage": st.column_config.NumberColumn(format="%,d"),
+                               "Probability %": st.column_config.NumberColumn(format="%.2f")})
             st.caption(f"Hit chance with this weapon: "
                        f"{tm.compute_hit_probability(player, defender, selected.weapon_accuracy) * 100:.1f}%")
 

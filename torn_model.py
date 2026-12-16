@@ -28,25 +28,25 @@ import numpy as np
 @dataclass(frozen=True)
 class Player:
     """The attacker."""
-    strength: float = 1_000_000_000
-    speed: float = 1_000_000_000
+    strength: float = 100_000_000
+    speed: float = 100_000_000
     strength_bonus_pct: float = 20       # 35 passive + 20 faction in the notebook comment
     speed_bonus_pct: float = 20
     accuracy_bonus: float = 2            # flat accuracy points added to the weapon's accuracy
-    damage_bonus_pct: float = 33         # mastery + weapon exp + education + property + faction
+    damage_bonus_pct: float = 2          # mastery + weapon exp + education + property + faction
     throat_damage_pct: float = 0         # extra damage on throat hits only
     crit_rate_pct: float = 12            # base crit rate (before Expose)
-    armor_penetration_pct: float = 50    # e.g. piercing ammo
+    armor_penetration_pct: float = 0     # e.g. piercing ammo
     clip_count: int = 3                  # total clips, including the loaded one
-    ammo_conservation_pct: float = 50    # education + Recoil Pad etc.
+    ammo_conservation_pct: float = 0     # education + Recoil Pad etc.
 
 
 @dataclass(frozen=True)
 class Defender:
     """The target."""
     life: int = 11_250
-    defense: float = 1_000_000_000
-    dexterity: float = 1_000_000_000
+    defense: float = 100_000_000
+    dexterity: float = 100_000_000
     defense_bonus_pct: float = 20
     dexterity_bonus_pct: float = 20
     body_armor: float = 52               # armor on every part except the head
@@ -108,6 +108,7 @@ def coverage_for(defender: "Defender", body_part: str) -> float:
 class Weapon:
     """One weapon. Leave a bonus as None when the weapon does not have it."""
     name: str = "Weapon"
+    base_weapon: Optional[str] = None              # preset name, for the app's dropdown
     weapon_damage: float = 70.0
     weapon_accuracy: float = 60.0
     rate_of_fire_min: int = 3
@@ -124,6 +125,7 @@ class Weapon:
         """Everything that affects the result (the name does not)."""
         data = asdict(self)
         data.pop("name")
+        data.pop("base_weapon")
         return data
 
 
@@ -157,12 +159,12 @@ DEFAULT_FALLBACK = Weapon(
 
 # The five weapons from the notebook.
 DEFAULT_WEAPONS = [
-    Weapon("Mag 7", 72.84, 72.86, 2, 4, 5, bleed_proc_chance=60, expose_crit_bonus=11),
-    Weapon("SIG 552 (Deadeye 98 / Expose 10)", 82.71, 59.8, 4, 7, 30,
+    Weapon("Mag 7", "Mag 7", 72.84, 72.86, 2, 4, 5, bleed_proc_chance=60, expose_crit_bonus=11),
+    Weapon("SIG 552 (Deadeye 98 / Expose 10)", "SIG 552", 82.71, 59.8, 4, 7, 30,
            deadeye_damage_bonus=98, expose_crit_bonus=10),
-    Weapon("Benelli M4 Super", 73.95, 64.99, 2, 3, 7, bleed_proc_chance=72),
-    Weapon("ArmaLite M-15A4", 82.82, 68.89, 3, 5, 15, deadeye_damage_bonus=106),
-    Weapon("SIG 552 (Expose 17)", 84.18, 58.62, 4, 7, 30, expose_crit_bonus=17),
+    Weapon("Benelli M4 Super", "Benelli M4 Super", 73.95, 64.99, 2, 3, 7, bleed_proc_chance=72),
+    Weapon("ArmaLite M-15A4", "ArmaLite M-15A4", 82.82, 68.89, 3, 5, 15, deadeye_damage_bonus=106),
+    Weapon("SIG 552 (Expose 17)", "SIG 552", 84.18, 58.62, 4, 7, 30, expose_crit_bonus=17),
 ]
 
 # (name, hit probability % within its class, damage multiplier, is critical part)
