@@ -1,0 +1,428 @@
+"""Streamlit UI for the Torn weapon comparison model.
+
+Run with:  streamlit run app.py
+
+To add or rename an input, edit PLAYER_FIELDS / DEFENDER_FIELDS / FALLBACK_FIELDS
+below (and the matching dataclass in torn_model.py). The widgets are generated
+from those lists.
+"""
+from __future__ import annotations
+
+import json
+import math
+import multiprocessing as mp
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import asdict
+
+import altair as alt
+import pandas as pd
+import streamlit as st
+
+import torn_model as tm
+
+st.set_page_config(page_title="Torn weapon calculator", page_icon="🎯", layout="wide")
+
+# ---------------------------------------------------------------------------
+# Input definitions: (attribute, label, help, min, max, step, kind)
+# ---------------------------------------------------------------------------
+
+PLAYER_FIELDS = [
+    ("strength", "Strength (base)", "Battle stat before bonuses.", 1, None, 10_000_000, "int"),
+    ("strength_bonus_pct", "Strength bonus %", "Passive + faction etc.", 0.0, None, 1.0, "float"),
+    ("speed", "Speed (base)", "Battle stat before bonuses. Drives hit chance.", 1, None, 10_000_000, "int"),
+    ("speed_bonus_pct", "Speed bonus %", None, 0.0, None, 1.0, "float"),
+    ("accuracy_bonus", "Accuracy bonus", "Flat points added to the weapon's accuracy.", 0.0, None, 0.5, "float"),
+    ("damage_bonus_pct", "Damage bonus %", "Mastery + weapon exp + education + property + faction.", 0.0, None, 1.0, "float"),
+    ("throat_damage_pct", "Throat damage bonus %", "Extra damage on throat hits only.", 0.0, None, 1.0, "float"),
+    ("crit_rate_pct", "Crit rate % (before Expose)", "Base critical hit rate.", 0.0, 100.0, 1.0, "float"),
+    ("armor_penetration_pct", "Armor penetration %", "e.g. piercing ammo.", 0.0, 100.0, 5.0, "float"),
+    ("clip_count", "Clips (incl. loaded)", "Total clips, including the one in the gun.", 1, None, 1, "int"),
+    ("ammo_conservation_pct", "Ammo conservation %", "Education + Recoil Pad etc.", 0.0, 100.0, 5.0, "float"),
+]
+
+DEFENDER_FIELDS = [
+    ("life", "Life", None, 1, None, 250, "int"),
+    ("defense", "Defense (base)", None, 1, None, 10_000_000, "int"),
+    ("defense_bonus_pct", "Defense bonus %", None, 0.0, None, 1.0, "float"),
+    ("dexterity", "Dexterity (base)", "Drives the attacker's hit chance.", 1, None, 10_000_000, "int"),
+    ("dexterity_bonus_pct", "Dexterity bonus %", None, 0.0, None, 1.0, "float"),
+    ("body_armor", "Body armor", "Armor on every part except the head.", 0.0, 100.0, 1.0, "float"),
+    ("head_armor", "Head armor", None, 0.0, 100.0, 1.0, "float"),
+]
+
+FALLBACK_FIELDS = [
+    ("weapon_damage", "Damage", None, 0.1, None, 1.0, "float"),
+    ("weapon_accuracy", "Accuracy", None, 0.0, None, 1.0, "float"),
+    ("rate_of_fire_min", "Rate of fire min", None, 1, None, 1, "int"),
+    ("rate_of_fire_max", "Rate of fire max", None, 1, None, 1, "int"),
+    ("clip_size", "Clip size", None, 1, None, 1, "int"),
+]
+
+WEAPON_COLUMNS = ["name", "weapon_damage", "weapon_accuracy", "rate_of_fire_min",
+                  "rate_of_fire_max", "clip_size", "bleed_proc_chance",
+                  "deadeye_damage_bonus", "expose_crit_bonus"]
+REQUIRED_WEAPON_COLUMNS = WEAPON_COLUMNS[1:6]
+INT_WEAPON_COLUMNS = ["rate_of_fire_min", "rate_of_fire_max", "clip_size"]
+
+
+# ---------------------------------------------------------------------------
+# Widgets
+# ---------------------------------------------------------------------------
+
+def number_widgets(prefix: str, fields, defaults) -> dict:
+    """Render one number_input per field and return {attribute: value}."""
+    values = {}
+    for attr, label, help_text, min_value, max_value, step, kind in fields:
+        default = getattr(defaults, attr)
+        key = f"{prefix}_{attr}"
+        if kind == "int":
+            args = dict(min_value=int(min_value), step=int(step), format="%d")
+            if max_value is not None:
+                args["max_value"] = int(max_value)
+            values[attr] = st.number_input(label, value=int(default), key=key,
+                                           help=help_text, **args)
+        else:
+            args = dict(min_value=float(min_value), step=float(step), format="%.2f")
+            if max_value is not None:
+                args["max_value"] = float(max_value)
+            values[attr] = st.number_input(label, value=float(default), key=key,
+                                           help=help_text, **args)
+    return values
+
+
+def weapons_to_df(weapons) -> pd.DataFrame:
+    df = pd.DataFrame([asdict(w) for w in weapons], columns=WEAPON_COLUMNS)
+    for column in WEAPON_COLUMNS[1:]:
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+    return df
+
+
+def df_records(df: pd.DataFrame) -> list[dict]:
+    """DataFrame -> JSON-friendly list of dicts (NaN becomes None)."""
+    records = []
+    for row in df.to_dict("records"):
+        records.append({k: (None if isinstance(v, float) and math.isnan(v) else v)
+                        for k, v in row.items()})
+    return records
+
+
+def parse_weapons(df: pd.DataFrame):
+    """Turn the editor table into Weapon objects. Returns (weapons, errors)."""
+    weapons, errors, seen = [], [], {}
+    for index, row in df.iterrows():
+        if row.isna().all():
+            continue
+        label = row["name"] if isinstance(row["name"], str) and row["name"].strip() else f"Row {index + 1}"
+        missing = [c for c in REQUIRED_WEAPON_COLUMNS if pd.isna(row[c])]
+        if missing:
+            errors.append(f"{label}: fill in {', '.join(missing)}.")
+            continue
+        name = label.strip() if not label.startswith("Row ") else f"Weapon {index + 1}"
+        seen[name] = seen.get(name, 0) + 1
+        if seen[name] > 1:
+            name = f"{name} ({seen[name]})"
+
+        def optional(column):
+            return None if pd.isna(row[column]) else float(row[column])
+
+        weapons.append(tm.Weapon(
+            name=name,
+            weapon_damage=float(row["weapon_damage"]),
+            weapon_accuracy=float(row["weapon_accuracy"]),
+            rate_of_fire_min=int(row["rate_of_fire_min"]),
+            rate_of_fire_max=int(row["rate_of_fire_max"]),
+            clip_size=int(row["clip_size"]),
+            bleed_proc_chance=optional("bleed_proc_chance"),
+            deadeye_damage_bonus=optional("deadeye_damage_bonus"),
+            expose_crit_bonus=optional("expose_crit_bonus"),
+        ))
+    return weapons, errors
+
+
+# ---------------------------------------------------------------------------
+# Settings save / load
+# ---------------------------------------------------------------------------
+
+def apply_uploaded_settings():
+    """on_click callback: copy a settings JSON into the widget state."""
+    uploaded = st.session_state.get("settings_upload")
+    st.session_state.pop("settings_message", None)
+    if uploaded is None:
+        return
+    try:
+        data = json.load(uploaded)
+        for prefix, fields, defaults, section in (
+                ("player", PLAYER_FIELDS, tm.Player(), "player"),
+                ("defender", DEFENDER_FIELDS, tm.Defender(), "defender"),
+                ("fb", FALLBACK_FIELDS, tm.DEFAULT_FALLBACK, "fallback")):
+            for attr, *_ in fields:
+                if attr in data.get(section, {}):
+                    st.session_state[f"{prefix}_{attr}"] = type(getattr(defaults, attr))(data[section][attr])
+        if data.get("weapons"):
+            df = pd.DataFrame(data["weapons"], columns=WEAPON_COLUMNS)
+            for column in WEAPON_COLUMNS[1:]:
+                df[column] = pd.to_numeric(df[column], errors="coerce")
+            st.session_state["weapons_df"] = df
+            st.session_state.pop("weapons_editor", None)
+        st.session_state["settings_message"] = ("success", "Settings loaded.")
+    except Exception as error:  # bad file: tell the user, change nothing else
+        st.session_state["settings_message"] = ("error", f"Could not load that file: {error}")
+
+
+# ---------------------------------------------------------------------------
+# Running the model (with a cache shared across reruns)
+# ---------------------------------------------------------------------------
+
+@st.cache_resource
+def result_store() -> dict:
+    return {}
+
+
+def run_batch(tasks: dict, parallel: bool, progress) -> dict:
+    """tasks: {cache_key: args tuple}. Returns {cache_key: result dict or {'error': msg}}."""
+    store = result_store()
+    out = {k: store[k] for k in tasks if k in store}
+    todo = {k: v for k, v in tasks.items() if k not in store}
+    done = len(out)
+    total = len(tasks)
+    progress.progress(done / total if total else 1.0)
+
+    def finish(key, result):
+        nonlocal done
+        if "error" not in result:
+            store[key] = result
+        out[key] = result
+        done += 1
+        progress.progress(done / total, text=f"{done} of {total} weapons done")
+
+    if parallel and len(todo) > 1:
+        try:
+            workers = min(len(todo), os.cpu_count() or 1)
+            with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as pool:
+                futures = {pool.submit(tm.run_combat_from_dicts, args): key for key, args in todo.items()}
+                for future in as_completed(futures):
+                    try:
+                        finish(futures[future], future.result())
+                    except ValueError as error:
+                        finish(futures[future], {"error": str(error)})
+            return out
+        except Exception:
+            todo = {k: v for k, v in todo.items() if k not in out}  # fall back to sequential
+
+    for key, args in todo.items():
+        try:
+            finish(key, tm.run_combat_from_dicts(args))
+        except ValueError as error:
+            finish(key, {"error": str(error)})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Sidebar
+# ---------------------------------------------------------------------------
+
+st.session_state.setdefault("weapons_df", weapons_to_df(tm.DEFAULT_WEAPONS))
+
+with st.sidebar:
+    st.header("Fight setup")
+    with st.expander("Attacker (you)", expanded=True):
+        player_values = number_widgets("player", PLAYER_FIELDS, tm.Player())
+    with st.expander("Defender (target)", expanded=True):
+        defender_values = number_widgets("defender", DEFENDER_FIELDS, tm.Defender())
+    with st.expander("Fallback weapon (ammo ran out)"):
+        st.caption("Swapped in when the main weapon is empty. No Bleed, Deadeye or Expose.")
+        fallback_values = number_widgets("fb", FALLBACK_FIELDS, tm.DEFAULT_FALLBACK)
+
+player = tm.Player(**player_values)
+defender = tm.Defender(**defender_values)
+fallback = tm.Weapon(name="Fallback", **fallback_values)
+
+# ---------------------------------------------------------------------------
+# Main page
+# ---------------------------------------------------------------------------
+
+st.title("🎯 Torn weapon calculator")
+st.caption("Bleed / Deadeye / Expose. Edit the table, hit Calculate, and compare expected turns to kill.")
+
+st.subheader("Weapons")
+st.caption("One row per weapon. Leave Bleed, Deadeye or Expose blank if the weapon does not have it. "
+           "Use the + at the bottom of the table to add rows, or select a row and press Delete.")
+
+weapons_df = st.data_editor(
+    st.session_state["weapons_df"],
+    key="weapons_editor",
+    num_rows="dynamic",
+    hide_index=True,
+    width="stretch",
+    column_config={
+        "name": st.column_config.TextColumn("Weapon"),
+        "weapon_damage": st.column_config.NumberColumn("Damage", min_value=0.1, format="%.2f"),
+        "weapon_accuracy": st.column_config.NumberColumn("Accuracy", min_value=0.0, format="%.2f"),
+        "rate_of_fire_min": st.column_config.NumberColumn("RoF min", min_value=1, step=1, format="%d"),
+        "rate_of_fire_max": st.column_config.NumberColumn("RoF max", min_value=1, step=1, format="%d"),
+        "clip_size": st.column_config.NumberColumn("Clip size", min_value=1, step=1, format="%d"),
+        "bleed_proc_chance": st.column_config.NumberColumn(
+            "Bleed %", min_value=0.0, max_value=100.0, format="%.1f", help="Chance per hit to apply Bleed."),
+        "deadeye_damage_bonus": st.column_config.NumberColumn(
+            "Deadeye %", min_value=0.0, format="%.1f", help="Extra damage on head, throat and heart."),
+        "expose_crit_bonus": st.column_config.NumberColumn(
+            "Expose %", min_value=0.0, format="%.1f", help="Extra critical hit rate."),
+    },
+)
+
+options_left, options_right = st.columns(2)
+with options_left:
+    want_depletion = st.checkbox(
+        "Also compute ammo depletion %", value=True,
+        help="Chance the weapon runs dry before the kill. Turning this off roughly halves the run time.")
+with options_right:
+    want_parallel = st.checkbox(
+        "Use multiple CPU cores (experimental)", value=False,
+        help="Runs weapons in parallel. Helps on a machine with several cores; no use on a 1-core host.")
+
+signature = json.dumps(
+    [asdict(player), asdict(defender), asdict(fallback), df_records(weapons_df), want_depletion],
+    sort_keys=True, default=str)
+
+run_clicked = st.button("Calculate", type="primary")
+
+if run_clicked:
+    weapons, errors = parse_weapons(weapons_df)
+    for message in errors:
+        st.error(message)
+    if not weapons:
+        st.warning("Add at least one complete weapon row.")
+    else:
+        tasks, task_names, problems = {}, {}, []
+        for weapon in weapons:
+            try:
+                tm.validate(player, defender, weapon, fallback)
+            except ValueError as error:
+                problems.append(str(error))
+                continue
+            args = (asdict(player), asdict(defender), weapon.key(), fallback.key(), want_depletion)
+            key = json.dumps(args, sort_keys=True)
+            tasks[key] = args
+            task_names[key] = weapon.name
+        for message in problems:
+            st.error(message)
+
+        if tasks:
+            st.info("The first run takes roughly 15 seconds per weapon; unchanged weapons are cached after that.")
+            progress = st.progress(0.0, text="Starting...")
+            raw = run_batch(tasks, want_parallel, progress)
+            progress.empty()
+
+            rows = []
+            for key, result in raw.items():
+                if "error" in result:
+                    st.error(f"{task_names[key]}: {result['error']}")
+                    continue
+                rows.append({
+                    "Weapon": task_names[key],
+                    "Expected TTK": result["expected_turns_to_kill"],
+                    "Hit chance %": result["hit_probability"] * 100,
+                    "Avg damage per hit": result["expected_damage_per_hit"],
+                    "Direct damage per attack": result["direct_damage_per_attack"],
+                    "Ammo depleted %": result["ammo_depletion_percent"],
+                })
+            st.session_state["results"] = {"rows": rows, "signature": signature}
+
+# ---------------------------------------------------------------------------
+# Results
+# ---------------------------------------------------------------------------
+
+saved = st.session_state.get("results")
+if saved and saved["rows"]:
+    st.subheader("Results")
+    if saved["signature"] != signature:
+        st.warning("Inputs have changed since these results were calculated. Press Calculate to refresh.")
+
+    results_df = pd.DataFrame(saved["rows"]).sort_values("Expected TTK").reset_index(drop=True)
+    best = results_df["Expected TTK"].min()
+    results_df.insert(1, "Score", 100 * best / results_df["Expected TTK"])
+    if results_df["Ammo depleted %"].isna().all():
+        results_df = results_df.drop(columns="Ammo depleted %")
+
+    top = results_df.iloc[0]
+    st.success(f"Fastest kill: **{top['Weapon']}** at {top['Expected TTK']:.2f} expected turns.")
+
+    styled = results_df.style.highlight_min(
+        subset=["Expected TTK"], props="background-color: rgba(46, 160, 67, 0.35);")
+    st.dataframe(
+        styled, hide_index=True, width="stretch",
+        column_config={
+            "Expected TTK": st.column_config.NumberColumn(
+                "Expected TTK", format="%.2f", help="Expected turns to kill (lower is better)."),
+            "Score": st.column_config.NumberColumn(
+                "Score", format="%.1f", help="100 x best TTK / this TTK. The best weapon scores 100."),
+            "Hit chance %": st.column_config.NumberColumn(format="%.1f"),
+            "Avg damage per hit": st.column_config.NumberColumn(format="%.1f"),
+            "Direct damage per attack": st.column_config.NumberColumn(
+                format="%.1f", help="Hit chance x average damage per hit. Ignores Bleed damage."),
+            "Ammo depleted %": st.column_config.NumberColumn(
+                format="%.2f", help="Chance the weapon runs out of ammo before the kill."),
+        })
+
+    chart_df = results_df.assign(Best=results_df["Expected TTK"] == best)
+    chart = (alt.Chart(chart_df)
+             .mark_bar()
+             .encode(
+                 y=alt.Y("Weapon:N", sort="x", title=None),
+                 x=alt.X("Expected TTK:Q", title="Expected turns to kill (lower is better)"),
+                 color=alt.condition("datum.Best", alt.value("#2ea043"), alt.value("#6e7681")),
+                 tooltip=["Weapon", alt.Tooltip("Expected TTK:Q", format=".2f"),
+                          alt.Tooltip("Score:Q", format=".1f")])
+             .properties(height=max(120, 42 * len(chart_df))))
+    st.altair_chart(chart, width="stretch")
+
+    with st.expander("How to read this"):
+        st.markdown(
+            "- **Expected TTK**: expected number of turns (attacks, reloads and Bleed ticks each use a turn) "
+            "to take the defender from full life to zero.\n"
+            "- **Score**: relative to the best weapon in this run, so it is only meaningful within one comparison.\n"
+            "- **Ammo depleted %**: chance the main weapon runs dry first. After that the fallback weapon takes over, "
+            "and the TTK already includes that.\n"
+            "- **Direct damage per attack** ignores Bleed, so it understates Bleed weapons.")
+
+    with st.expander("Per-hit damage breakdown"):
+        names = list(results_df["Weapon"])
+        choice = st.selectbox("Weapon", names)
+        weapons_now, _ = parse_weapons(weapons_df)
+        selected = next((w for w in weapons_now if w.name == choice), None)
+        if selected is None:
+            st.caption("That weapon is no longer in the table.")
+        else:
+            outcomes = tm.build_damage_outcomes(
+                player, defender, selected.weapon_damage,
+                selected.deadeye_damage_bonus, selected.expose_crit_bonus)
+            st.caption("Damage of a single hit that lands, and how likely each value is.")
+            st.dataframe(
+                pd.DataFrame({"Damage": [o.damage for o in outcomes],
+                              "Probability %": [o.probability * 100 for o in outcomes]}),
+                hide_index=True,
+                column_config={"Probability %": st.column_config.NumberColumn(format="%.2f")})
+            st.caption(f"Hit chance with this weapon: "
+                       f"{tm.compute_hit_probability(player, defender, selected.weapon_accuracy) * 100:.1f}%")
+
+# ---------------------------------------------------------------------------
+# Sidebar: save / load settings (after the widgets so it sits at the bottom)
+# ---------------------------------------------------------------------------
+
+with st.sidebar:
+    st.divider()
+    st.subheader("Save / load")
+    settings_blob = json.dumps({
+        "player": asdict(player),
+        "defender": asdict(defender),
+        "fallback": fallback.key(),
+        "weapons": df_records(weapons_df),
+    }, indent=2)
+    st.download_button("Download settings", settings_blob, file_name="torn_settings.json",
+                       mime="application/json")
+    st.file_uploader("Settings file", type="json", key="settings_upload")
+    st.button("Load settings", on_click=apply_uploaded_settings)
+    message = st.session_state.get("settings_message")
+    if message:
+        getattr(st, message[0])(message[1])
