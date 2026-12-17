@@ -241,8 +241,13 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError(f"{weapon.name}: bleed chance must be between 0 and 100.")
     if weapon.penetrate_bonus_pct is not None and weapon.penetrate_bonus_pct < 0:
         raise ValueError(f"{weapon.name}: penetrate cannot be negative.")
-    if weapon.puncture_chance is not None and not 0 <= weapon.puncture_chance <= 100:
-        raise ValueError(f"{weapon.name}: puncture chance must be between 0 and 100.")
+    for w in (weapon, fallback):
+        if w.bleed_proc_chance is not None and not 0 <= w.bleed_proc_chance <= 100:
+            raise ValueError(f"{w.name}: bleed chance must be between 0 and 100.")
+        if w.penetrate_bonus_pct is not None and not 0 <= w.penetrate_bonus_pct <= 100:
+            raise ValueError(f"{w.name}: penetrate bonus must be between 0 and 100.")
+        if w.puncture_chance is not None and not 0 <= w.puncture_chance <= 100:
+            raise ValueError(f"{w.name}: puncture chance must be between 0 and 100.")
 
 
 # ---------------------------------------------------------------------------
@@ -430,7 +435,11 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
     back to a full clip); its weight is the probability of a whole clip journey
     of misses, so three fixed-point iterations converge to machine precision."""
     bleed_tick_damage, next_bleed_state, _, state_count = build_bleed_tables(damage_outcomes)
-    fallback_outcomes = build_damage_outcomes(player, defender, fallback.weapon_damage, None, None)
+    fallback_outcomes = build_damage_outcomes(
+        player, defender, fallback.weapon_damage,
+        fallback.deadeye_damage_bonus, fallback.expose_crit_bonus,
+        fallback.damage_bonus_pct, fallback.puncture_chance,
+        fallback.penetrate_bonus_pct)
     fallback_ammo = build_ammo_outcomes(player, fallback.rate_of_fire_min, fallback.rate_of_fire_max)
     fallback_hit = compute_hit_probability(player, defender, fallback.weapon_accuracy)
     fallback_miss = 1 - fallback_hit
