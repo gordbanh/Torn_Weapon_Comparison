@@ -56,6 +56,12 @@ FALLBACK_FIELDS = [
     ("rate_of_fire_min", "Rate of fire min", None, 1, None, 1, "int"),
     ("rate_of_fire_max", "Rate of fire max", None, 1, None, 1, "int"),
     ("clip_size", "Clip size", None, 1, None, 1, "int"),
+    ("bleed_proc_chance", "Bleed %", None, 0.0, 100.0, 1.0, "float"),
+    ("deadeye_damage_bonus", "Deadeye %", None, 0.0, None, 1.0, "float"),
+    ("expose_crit_bonus", "Expose %", None, 0.0, None, 1.0, "float"),
+    ("damage_bonus_pct", "Damage bonus %", None, 0.0, None, 1.0, "float"),
+    ("puncture_chance", "Puncture %", None, 0.0, 100.0, 1.0, "float"),
+    ("penetrate_bonus_pct", "Penetrate %", None, 0.0, 100.0, 1.0, "float"),
 ]
 
 TEXT_WEAPON_COLUMNS = ["name", "base_weapon"]
@@ -389,7 +395,7 @@ with st.sidebar:
             st.error(message)
 
     with st.expander("Fallback weapon (ammo ran out)", expanded=False):
-        st.caption("Swapped in when the main weapon is empty. No Bleed, Deadeye or Expose.")
+        st.caption("Swapped in when the main weapon is empty. Supports the same weapon bonuses as the comparison table.")
         fallback_values = number_widgets("fb", FALLBACK_FIELDS, tm.DEFAULT_FALLBACK)
 
     st.divider()
@@ -538,6 +544,20 @@ if run_clicked:
             raw = run_batch(tasks, want_parallel, progress)
             progress.empty()
 
+            reference_rof_min, reference_rof_max, reference_clip, _ = WEAPON_PRESETS["ArmaLite M-15A4"]
+            reference_weapon = tm.Weapon(
+                name="Reference · Base ArmaLite M-15A4",
+                base_weapon="ArmaLite M-15A4",
+                weapon_damage=70.5,
+                weapon_accuracy=59.5,
+                rate_of_fire_min=reference_rof_min,
+                rate_of_fire_max=reference_rof_max,
+                clip_size=reference_clip,
+            )
+            reference_args = (asdict(player), asdict(defender), reference_weapon.key(),
+                              fallback.key(), want_depletion)
+            reference_result = tm.run_combat_from_dicts(reference_args)
+
             rows = []
             for key, result in raw.items():
                 if "error" in result:
@@ -546,12 +566,17 @@ if run_clicked:
                 rows.append({
                     "Weapon": task_names[key],
                     "Expected TTK": result["expected_turns_to_kill"],
+                    "Reference TTK": reference_result["expected_turns_to_kill"],
                     "Hit chance %": result["hit_probability"] * 100,
                     "Avg damage per hit": result["expected_damage_per_hit"],
                     "Direct damage per attack": result["direct_damage_per_attack"],
                     "Ammo depleted %": result["ammo_depletion_percent"],
                 })
-            st.session_state["results"] = {"rows": rows, "signature": signature, "armor": armor_choice}
+            st.session_state["results"] = {
+                "rows": rows, "signature": signature, "armor": armor_choice,
+                "reference_ttk": reference_result["expected_turns_to_kill"],
+                "reference_name": reference_weapon.name,
+            }
 
 # ---------------------------------------------------------------------------
 # Results
@@ -565,7 +590,8 @@ if saved and saved["rows"]:
 
     results_df = pd.DataFrame(saved["rows"]).sort_values("Expected TTK").reset_index(drop=True)
     best = results_df["Expected TTK"].min()
-    results_df.insert(1, "Score", 100 * best / results_df["Expected TTK"])
+    results_df.insert(1, "Benchmark score", 100 * results_df["Reference TTK"] / results_df["Expected TTK"])
+    results_df = results_df.drop(columns="Reference TTK")
     if results_df["Ammo depleted %"].isna().all():
         results_df = results_df.drop(columns="Ammo depleted %")
 
@@ -580,8 +606,8 @@ if saved and saved["rows"]:
         column_config={
             "Expected TTK": st.column_config.NumberColumn(
                 "Expected TTK", format="%.2f", help="Expected turns to kill (lower is better)."),
-            "Score": st.column_config.NumberColumn(
-                "Score", format="%.1f", help="100 x best TTK / this TTK. The best weapon scores 100."),
+            "Benchmark score": st.column_config.NumberColumn(
+                "Benchmark score", format="%.1f", help="100 x fixed Base ArmaLite M-15A4 reference TTK / candidate TTK. 100 matches the reference; higher is better."),
             "Hit chance %": st.column_config.NumberColumn(format="%.1f"),
             "Avg damage per hit": st.column_config.NumberColumn(format="%,.1f"),
             "Direct damage per attack": st.column_config.NumberColumn(
@@ -598,7 +624,7 @@ if saved and saved["rows"]:
                  x=alt.X("Expected TTK:Q", title="Expected turns to kill (lower is better)"),
                  color=alt.condition("datum.Best", alt.value("#2ea043"), alt.value("#6e7681")),
                  tooltip=["Weapon", alt.Tooltip("Expected TTK:Q", format=".2f"),
-                          alt.Tooltip("Score:Q", format=".1f")])
+                          alt.Tooltip("Benchmark score:Q", format=".1f")])
              .properties(height=max(120, 42 * len(chart_df))))
     st.altair_chart(chart, width="stretch")
 
@@ -606,7 +632,7 @@ if saved and saved["rows"]:
         st.markdown(
             "- **Expected TTK**: expected number of turns (attacks, reloads and Bleed ticks each use a turn) "
             "to take the defender from full life to zero.\n"
-            "- **Score**: relative to the best weapon in this run, so it is only meaningful within one comparison.\n"
+            "- **Benchmark score**: relative to the fixed Base ArmaLite M-15A4 reference (70.5 damage, 59.5 accuracy, no bonuses, base ArmaLite firing details). 100 matches the reference; higher is better.\n"
             "- **Ammo depleted %**: chance the main weapon runs dry first. After that the fallback weapon takes over, "
             "and the TTK already includes that.\n"
             "- **Direct damage per attack** ignores Bleed, so it understates Bleed weapons.")
