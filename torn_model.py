@@ -120,6 +120,7 @@ class Weapon:
     damage_bonus_pct: Optional[float] = None       # weapon bonus such as Powerful / Specialist, additive
     puncture_chance: Optional[float] = None        # % chance per hit to ignore armor completely
     penetrate_bonus_pct: Optional[float] = None    # extra armor penetration %, added to the player's
+    weapon_type: str = "Firearm"                 # Firearm or Melee
 
     def key(self) -> dict:
         """Everything that affects the result (the name does not)."""
@@ -224,16 +225,19 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError("Armor values cannot be negative.")
     if any(not 0 <= getattr(defender, f"{part}_coverage_pct") <= 100 for part in COVERAGE_PARTS):
         raise ValueError("Armor coverage must be between 0 and 100.")
-    if player.clip_count < 1:
+    if weapon.weapon_type != "Melee" and player.clip_count < 1:
         raise ValueError("Clip count must be at least 1.")
     if player.strength <= 0 or player.speed <= 0:
         raise ValueError("Player strength and speed must be positive.")
     if defender.defense <= 0 or defender.dexterity <= 0:
         raise ValueError("Defender defense and dexterity must be positive.")
-    for w in (weapon, fallback):
-        if w.clip_size < 1:
+    weapons_to_validate = (weapon,) if weapon.weapon_type == "Melee" else (weapon, fallback)
+    for w in weapons_to_validate:
+        if w.weapon_type not in ("Firearm", "Melee"):
+            raise ValueError(f"{w.name}: weapon type must be Firearm or Melee.")
+        if w.weapon_type == "Firearm" and w.clip_size < 1:
             raise ValueError(f"{w.name}: clip size must be at least 1.")
-        if w.rate_of_fire_min < 1 or w.rate_of_fire_min > w.rate_of_fire_max:
+        if w.weapon_type == "Firearm" and (w.rate_of_fire_min < 1 or w.rate_of_fire_min > w.rate_of_fire_max):
             raise ValueError(f"{w.name}: rate of fire needs 1 <= min <= max.")
         if w.weapon_damage <= 0:
             raise ValueError(f"{w.name}: weapon damage must be positive.")
@@ -241,8 +245,13 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError(f"{weapon.name}: bleed chance must be between 0 and 100.")
     if weapon.penetrate_bonus_pct is not None and weapon.penetrate_bonus_pct < 0:
         raise ValueError(f"{weapon.name}: penetrate cannot be negative.")
-    if weapon.puncture_chance is not None and not 0 <= weapon.puncture_chance <= 100:
-        raise ValueError(f"{weapon.name}: puncture chance must be between 0 and 100.")
+    for w in weapons_to_validate:
+        if w.bleed_proc_chance is not None and not 0 <= w.bleed_proc_chance <= 100:
+            raise ValueError(f"{w.name}: bleed chance must be between 0 and 100.")
+        if w.penetrate_bonus_pct is not None and not 0 <= w.penetrate_bonus_pct <= 100:
+            raise ValueError(f"{w.name}: penetrate bonus must be between 0 and 100.")
+        if w.puncture_chance is not None and not 0 <= w.puncture_chance <= 100:
+            raise ValueError(f"{w.name}: puncture chance must be between 0 and 100.")
 
 
 # ---------------------------------------------------------------------------
@@ -420,19 +429,28 @@ def _shift_down(vector, shift):
 # ---------------------------------------------------------------------------
 
 def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
-                          fallback: Weapon):
+                          fallback: Weapon, bleed_damage_outcomes=None):
     """Expected remaining turns once the ammo runs out.
 
-    The engine swaps to the baseline fallback weapon (no Bleed/Deadeye/Expose) on
-    the depleted turn and attacks that same turn; each further cycle has two
+    The engine swaps to the configured fallback weapon on the depleted turn
+    and attacks that same turn; each further cycle has two
     reload turns and then a free re-swap, so the phase repeats forever and the
     kill is guaranteed. The cycle closes through the depleted rank (free swap
     back to a full clip); its weight is the probability of a whole clip journey
     of misses, so three fixed-point iterations converge to machine precision."""
-    bleed_tick_damage, next_bleed_state, _, state_count = build_bleed_tables(damage_outcomes)
-    fallback_outcomes = build_damage_outcomes(player, defender, fallback.weapon_damage, None, None)
+    bleed_damage_outcomes = bleed_damage_outcomes or damage_outcomes
+    bleed_tick_damage, next_bleed_state, _, state_count = build_bleed_tables(bleed_damage_outcomes)
+    if fallback.weapon_type == "Melee":
+        return solve_unlimited_values(player, defender, fallback, bleed_damage_outcomes)
+    fallback_outcomes = build_damage_outcomes(
+        player, defender, fallback.weapon_damage,
+        fallback.deadeye_damage_bonus, fallback.expose_crit_bonus,
+        fallback.damage_bonus_pct, fallback.puncture_chance,
+        fallback.penetrate_bonus_pct)
     fallback_ammo = build_ammo_outcomes(player, fallback.rate_of_fire_min, fallback.rate_of_fire_max)
     fallback_hit = compute_hit_probability(player, defender, fallback.weapon_accuracy)
+    if fallback_hit <= 0 or sum(o.damage * o.probability for o in fallback_outcomes) <= 0:
+        raise ValueError(f"{fallback.name}: fallback weapon must hit and deal positive damage.")
     fallback_miss = 1 - fallback_hit
     clip_size = fallback.clip_size
     max_rank = clip_size + player.clip_count * (clip_size + 1)
@@ -461,17 +479,27 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
                 below_turns, _ = rank_columns[rank - 1]
                 column[1:] = 1 + below_turns.reshape(-1)[tick_read_index]
             else:
-                # Attack turn; no bleed procs on the fallback weapon.
+                # Attack turn; fallback weapon bonuses (including Bleed) use the
+                # same proc transition as the primary weapon.
                 grouped_outcomes: dict[int, float] = {}
                 for rounds_consumed, probability in fallback_ammo:
                     rank_below = rank - min(rounds_consumed, clip_rounds)
                     grouped_outcomes[rank_below] = grouped_outcomes.get(rank_below, 0.0) + probability
+                fallback_bleed = min(1.0, max(0.0, (fallback.bleed_proc_chance or 0) / 100))
                 for rank_below, probability in grouped_outcomes.items():
                     below_turns, damage_averaged_turns = rank_columns[rank_below]
                     non_proc_turns = (
                         fallback_miss * below_turns.reshape(-1)[tick_read_index]
-                        + fallback_hit * damage_averaged_turns.reshape(-1)[tick_read_index])
-                    column[1:] += probability * (1 + non_proc_turns)
+                        + fallback_hit * (1 - fallback_bleed)
+                        * damage_averaged_turns.reshape(-1)[tick_read_index])
+                    proc_average = np.zeros(life + 1, dtype=np.float32)
+                    if fallback_bleed > 0:
+                        for outcome_index, outcome in enumerate(fallback_outcomes):
+                            state = 1 + (len(damage_outcomes) + outcome_index) * BLEED_TICK_COUNT
+                            proc_average += outcome.probability * _shift_down(
+                                below_turns[:, state], min(outcome.damage, life))
+                    proc_turns = fallback_hit * fallback_bleed * proc_average[tick_life_index]
+                    column[1:] += probability * (1 + non_proc_turns + proc_turns)
             damage_averaged_column = average_over_hit_damage(column, fallback_outcomes)
             rank_columns[rank] = (column, damage_averaged_column)
             for stale_rank in list(rank_columns):
@@ -480,13 +508,22 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
 
         # Depleted rank: free swap back to a full clip, then attack.
         new_turns = boundary.copy()
+        fallback_bleed = min(1.0, max(0.0, (fallback.bleed_proc_chance or 0) / 100))
         for rounds_consumed, probability in fallback_ammo:
             rank_below = max_rank - min(rounds_consumed, clip_size)
             below_turns, damage_averaged_turns = rank_columns[rank_below]
             non_proc_turns = (
                 fallback_miss * below_turns.reshape(-1)[tick_read_index]
-                + fallback_hit * damage_averaged_turns.reshape(-1)[tick_read_index])
-            new_turns[1:] += probability * (1 + non_proc_turns)
+                + fallback_hit * (1 - fallback_bleed)
+                * damage_averaged_turns.reshape(-1)[tick_read_index])
+            proc_average = np.zeros(life + 1, dtype=np.float32)
+            if fallback_bleed > 0:
+                for outcome_index, outcome in enumerate(fallback_outcomes):
+                    state = 1 + outcome_index * BLEED_TICK_COUNT
+                    proc_average += outcome.probability * _shift_down(
+                        below_turns[:, state], min(outcome.damage, life))
+            proc_turns = fallback_hit * fallback_bleed * proc_average[tick_life_index]
+            new_turns[1:] += probability * (1 + non_proc_turns + proc_turns)
         expected_turns = new_turns
         averaged_turns = average_over_hit_damage(expected_turns, fallback_outcomes)
 
@@ -495,7 +532,7 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
 
 def solve_kill_time(player: Player, defender: Defender, damage_outcomes, ammo_outcomes,
                     hit_probability_value, bleed_proc_probability, clip_size,
-                    depleted_rows=None):
+                    depleted_rows=None, bleed_damage_outcomes=None):
     """Exact DP over (defender life, rank, bleed state).
 
     rank = clip_rounds + clips_left * (clip_size + 1); every turn lowers it by
@@ -510,8 +547,9 @@ def solve_kill_time(player: Player, defender: Defender, damage_outcomes, ammo_ou
     values (the fallback swap); without it the rank absorbs, and
     1 - kill_probability at the start is the ammo depletion percent."""
     life = defender.life
-    bleed_tick_damage, next_bleed_state, proc_bleed_state, state_count = \
-        build_bleed_tables(damage_outcomes)
+    bleed_damage_outcomes = bleed_damage_outcomes or damage_outcomes
+    bleed_tick_damage, next_bleed_state, proc_bleed_state, state_count = \\
+        build_bleed_tables(bleed_damage_outcomes)
 
     max_rounds_per_turn = max(rounds for rounds, _ in ammo_outcomes)
     max_rank = clip_size + player.clip_count * (clip_size + 1)
@@ -610,6 +648,98 @@ def solve_kill_time(player: Player, defender: Defender, damage_outcomes, ammo_ou
     return expected_turns, start_kill
 
 
+def solve_unlimited_values(player: Player, defender: Defender, weapon: Weapon,
+                            bleed_damage_outcomes=None) -> np.ndarray:
+    """Expected remaining turns for every life/Bleed state with unlimited attacks."""
+    outcomes = build_damage_outcomes(
+        player, defender, weapon.weapon_damage, weapon.deadeye_damage_bonus,
+        weapon.expose_crit_bonus, weapon.damage_bonus_pct,
+        weapon.puncture_chance, weapon.penetrate_bonus_pct)
+    bleed_damage_outcomes = bleed_damage_outcomes or outcomes
+    offset = max(0, len(bleed_damage_outcomes) - len(outcomes))
+    hit = compute_hit_probability(player, defender, weapon.weapon_accuracy)
+    if hit <= 0:
+        raise ValueError(f"{weapon.name}: this weapon never hits, so the fight never ends.")
+    if sum(outcome.damage * outcome.probability for outcome in outcomes) <= 0:
+        raise ValueError(f"{weapon.name}: this weapon deals no damage, so the fight never ends.")
+    bleed = min(1.0, max(0.0, (weapon.bleed_proc_chance or 0) / 100))
+    tick_damage, next_state, _, state_count = build_bleed_tables(bleed_damage_outcomes)
+    proc_states = [1 + (offset + i) * BLEED_TICK_COUNT for i in range(len(outcomes))]
+    life = defender.life
+    values = np.zeros((life + 1, state_count), dtype=np.float64)
+    life_axis = np.arange(life + 1, dtype=np.int32)
+    for _ in range(10000):
+        updated = np.zeros_like(values)
+        for state in range(state_count):
+            after_tick = np.maximum(0, life_axis - tick_damage[state])
+            next_bleed = next_state[state]
+            row = 1 + (1 - hit) * values[after_tick, next_bleed]
+            if hit > 0:
+                non_proc = np.zeros(life + 1, dtype=np.float64)
+                proc = np.zeros(life + 1, dtype=np.float64)
+                for outcome_index, outcome in enumerate(outcomes):
+                    after_hit = np.maximum(0, life_axis - outcome.damage - tick_damage[state])
+                    non_proc += outcome.probability * values[after_hit, next_bleed]
+                    if bleed > 0:
+                        proc += outcome.probability * values[after_hit, proc_states[outcome_index]]
+                row += hit * ((1 - bleed) * non_proc + bleed * proc)
+            updated[:, state] = row
+        updated[0, :] = 0
+        delta = float(np.max(np.abs(updated - values)))
+        values = updated
+        if delta < 1e-7:
+            return values
+    raise RuntimeError(f"{weapon.name}: unlimited-ammo combat solver did not converge.")
+
+
+def solve_unlimited_weapon(player: Player, defender: Defender, weapon: Weapon) -> float:
+    """Expected turns to kill for a melee weapon, with no reload or ammo state."""
+    return float(solve_unlimited_values(player, defender, weapon)[defender.life, 0])
+
+
+def build_body_part_breakdown(player: Player, defender: Defender, weapon: Weapon) -> list[dict]:
+    """Return 10 location aggregates derived from the same BODY_PARTS damage rules."""
+    strength = effective_stat(player.strength, player.strength_bonus_pct)
+    through = damage_through(strength, effective_stat(defender.defense, defender.defense_bonus_pct))
+    crit = min(1.0, max(0.0, (player.crit_rate_pct + (weapon.expose_crit_bonus or 0)) / 100))
+    penetration = min(100.0, max(0.0, player.armor_penetration_pct + (weapon.penetrate_bonus_pct or 0)))
+    puncture = min(1.0, max(0.0, (weapon.puncture_chance or 0) / 100))
+    deadeye = weapon.deadeye_damage_bonus or 0
+    grouped = {}
+    hit_chance = compute_hit_probability(player, defender, weapon.weapon_accuracy)
+    for part, part_pct, multiplier, is_critical in BODY_PARTS:
+        key = part.replace("left ", "").replace("right ", "")
+        class_probability = crit if is_critical else 1 - crit
+        part_probability = hit_chance * class_probability * part_pct / 100
+        armor = defender.head_armor if part == "head" else defender.body_armor
+        armor *= 1 - penetration / 100
+        modifier = player.damage_bonus_pct + (weapon.damage_bonus_pct or 0)
+        if part == "throat":
+            modifier += player.throat_damage_pct
+        critical_multiplier = (1 + deadeye / 100) if is_critical else 1.0
+        coverage = min(1.0, max(0.0, coverage_for(defender, part) / 100))
+        armored_probability = (1 - puncture) * coverage
+        raw = (base_damage_from_strength(strength) * through * (weapon.weapon_damage / 10)
+               * multiplier * (1 + modifier / 100) * critical_multiplier)
+        expected = (armored_probability * round(raw * (100 - armor) / 100)
+                    + (1 - armored_probability) * round(raw))
+        item = grouped.setdefault(key, {"part": key.title(), "hit_probability_pct": 0.0,
+                                        "weighted_damage": 0.0, "damage_contribution": 0.0})
+        item["hit_probability_pct"] += part_probability * 100
+        item["weighted_damage"] += part_probability * expected
+        item["damage_contribution"] += part_probability * expected
+    rows = []
+    total_contribution = sum(item["damage_contribution"] for item in grouped.values())
+    for item in grouped.values():
+        probability = item["hit_probability_pct"] / 100
+        item["expected_damage_when_hit"] = item["weighted_damage"] / probability if probability else 0.0
+        item["damage_contribution_pct"] = (
+            100 * item["damage_contribution"] / total_contribution if total_contribution else 0.0)
+        item.pop("weighted_damage")
+        rows.append(item)
+    return rows
+
+
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
@@ -622,6 +752,23 @@ def run_combat(player: Player, defender: Defender, weapon: Weapon,
     compute_depletion=False skips the second DP pass that estimates the chance
     the ammo runs out; it roughly halves the run time."""
     validate(player, defender, weapon, fallback)
+
+    if weapon.weapon_type == "Melee":
+        hit_probability_value = compute_hit_probability(player, defender, weapon.weapon_accuracy)
+        if hit_probability_value <= 0:
+            raise ValueError(f"{weapon.name}: this weapon never hits, so the fight never ends.")
+        damage_outcomes = build_damage_outcomes(
+            player, defender, weapon.weapon_damage, weapon.deadeye_damage_bonus,
+            weapon.expose_crit_bonus, weapon.damage_bonus_pct,
+            weapon.puncture_chance, weapon.penetrate_bonus_pct)
+        expected_damage = sum(o.damage * o.probability for o in damage_outcomes)
+        if expected_damage <= 0:
+            raise ValueError(f"{weapon.name}: this weapon deals no damage, so the fight never ends.")
+        return CombatResult(
+            expected_turns_to_kill=solve_unlimited_weapon(player, defender, weapon),
+            kill_probability=1.0, ammo_depletion_percent=None,
+            hit_probability=hit_probability_value, expected_damage_per_hit=expected_damage,
+            direct_damage_per_attack=expected_damage * hit_probability_value)
 
     damage_outcomes = build_damage_outcomes(
         player, defender, weapon.weapon_damage,
@@ -639,13 +786,21 @@ def run_combat(player: Player, defender: Defender, weapon: Weapon,
     bleed_probability = (weapon.bleed_proc_chance or 0) / 100
 
     # Run with the fallback swap at the depleted rank: every fight kills.
-    fallback_column = solve_fallback_column(player, defender, damage_outcomes, fallback)
+    fallback_outcomes = build_damage_outcomes(
+        player, defender, fallback.weapon_damage, fallback.deadeye_damage_bonus,
+        fallback.expose_crit_bonus, fallback.damage_bonus_pct,
+        fallback.puncture_chance, fallback.penetrate_bonus_pct)
+    combined_bleed_outcomes = damage_outcomes + (
+        fallback_outcomes if (fallback.bleed_proc_chance or 0) > 0 else [])
+    fallback_column = solve_fallback_column(
+        player, defender, damage_outcomes, fallback, combined_bleed_outcomes)
     fallback_kill_rows = np.ones((defender.life, fallback_column.shape[1]), dtype=np.float32)
     fallback_sum_rows = fallback_kill_rows + fallback_column[1:]
     expected_turns, _ = solve_kill_time(
         player, defender, damage_outcomes, ammo_outcomes, hit_probability_value,
         bleed_probability, weapon.clip_size,
-        depleted_rows=(fallback_kill_rows, fallback_sum_rows))
+        depleted_rows=(fallback_kill_rows, fallback_sum_rows),
+        bleed_damage_outcomes=combined_bleed_outcomes)
 
     depletion_percent = None
     if compute_depletion:
@@ -653,7 +808,8 @@ def run_combat(player: Player, defender: Defender, weapon: Weapon,
         # the chance the fight never depletes.
         _, kill_without_depletion = solve_kill_time(
             player, defender, damage_outcomes, ammo_outcomes, hit_probability_value,
-            bleed_probability, weapon.clip_size)
+            bleed_probability, weapon.clip_size,
+            bleed_damage_outcomes=combined_bleed_outcomes)
         depletion_percent = (1.0 - kill_without_depletion) * 100.0
 
     return CombatResult(
