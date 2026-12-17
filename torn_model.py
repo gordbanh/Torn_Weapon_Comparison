@@ -440,7 +440,7 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
     bleed_damage_outcomes = bleed_damage_outcomes or damage_outcomes
     bleed_tick_damage, next_bleed_state, _, state_count = build_bleed_tables(bleed_damage_outcomes)
     if fallback.weapon_type == "Melee":
-        return solve_unlimited_weapon(player, defender, fallback)
+        return solve_unlimited_values(player, defender, fallback, bleed_damage_outcomes)
     fallback_outcomes = build_damage_outcomes(
         player, defender, fallback.weapon_damage,
         fallback.deadeye_damage_bonus, fallback.expose_crit_bonus,
@@ -645,19 +645,19 @@ def solve_kill_time(player: Player, defender: Defender, damage_outcomes, ammo_ou
     return expected_turns, start_kill
 
 
-def solve_unlimited_weapon(player: Player, defender: Defender, weapon: Weapon) -> float:
-    """Expected turns for a weapon with unlimited attacks (melee).
-
-    Value iteration preserves the same hit, damage and Bleed state transitions as
-    the firearm DP while removing ammunition rank/reload states entirely.
-    """
+def solve_unlimited_values(player: Player, defender: Defender, weapon: Weapon,
+                            bleed_damage_outcomes=None) -> np.ndarray:
+    """Expected remaining turns for every life/Bleed state with unlimited attacks."""
     outcomes = build_damage_outcomes(
         player, defender, weapon.weapon_damage, weapon.deadeye_damage_bonus,
         weapon.expose_crit_bonus, weapon.damage_bonus_pct,
         weapon.puncture_chance, weapon.penetrate_bonus_pct)
+    bleed_damage_outcomes = bleed_damage_outcomes or outcomes
+    offset = max(0, len(bleed_damage_outcomes) - len(outcomes))
     hit = compute_hit_probability(player, defender, weapon.weapon_accuracy)
     bleed = min(1.0, max(0.0, (weapon.bleed_proc_chance or 0) / 100))
-    tick_damage, next_state, proc_state, state_count = build_bleed_tables(outcomes)
+    tick_damage, next_state, _, state_count = build_bleed_tables(bleed_damage_outcomes)
+    proc_states = [1 + (offset + i) * BLEED_TICK_COUNT for i in range(len(outcomes))]
     life = defender.life
     values = np.zeros((life + 1, state_count), dtype=np.float64)
     life_axis = np.arange(life + 1, dtype=np.int32)
@@ -674,16 +674,20 @@ def solve_unlimited_weapon(player: Player, defender: Defender, weapon: Weapon) -
                     after_hit = np.maximum(0, life_axis - outcome.damage - tick_damage[state])
                     non_proc += outcome.probability * values[after_hit, next_bleed]
                     if bleed > 0:
-                        proc += outcome.probability * values[
-                            after_hit, proc_state[outcome_index]]
+                        proc += outcome.probability * values[after_hit, proc_states[outcome_index]]
                 row += hit * ((1 - bleed) * non_proc + bleed * proc)
             updated[:, state] = row
         updated[0, :] = 0
         delta = float(np.max(np.abs(updated - values)))
         values = updated
         if delta < 1e-7:
-            return float(values[life, 0])
+            return values
     raise RuntimeError(f"{weapon.name}: unlimited-ammo combat solver did not converge.")
+
+
+def solve_unlimited_weapon(player: Player, defender: Defender, weapon: Weapon) -> float:
+    """Expected turns to kill for a melee weapon, with no reload or ammo state."""
+    return float(solve_unlimited_values(player, defender, weapon)[defender.life, 0])
 
 
 def build_body_part_breakdown(player: Player, defender: Defender, weapon: Weapon) -> list[dict]:
