@@ -383,6 +383,7 @@ with st.sidebar:
         armor_df = st.data_editor(
             st.session_state["armor_sets_df"], key="armor_editor", num_rows="dynamic",
             hide_index=True, width="stretch", column_config=armor_column_config)
+        st.session_state["armor_sets_df"] = armor_df
         armor_sets, armor_errors = parse_armor_sets(armor_df)
         for message in armor_errors:
             st.error(message)
