@@ -428,7 +428,7 @@ def _shift_down(vector, shift):
 # ---------------------------------------------------------------------------
 
 def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
-                          fallback: Weapon):
+                          fallback: Weapon, bleed_damage_outcomes=None):
     """Expected remaining turns once the ammo runs out.
 
     The engine swaps to the baseline fallback weapon (no Bleed/Deadeye/Expose) on
@@ -437,7 +437,8 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
     kill is guaranteed. The cycle closes through the depleted rank (free swap
     back to a full clip); its weight is the probability of a whole clip journey
     of misses, so three fixed-point iterations converge to machine precision."""
-    bleed_tick_damage, next_bleed_state, _, state_count = build_bleed_tables(damage_outcomes)
+    bleed_damage_outcomes = bleed_damage_outcomes or damage_outcomes
+    bleed_tick_damage, next_bleed_state, _, state_count = build_bleed_tables(bleed_damage_outcomes)
     if fallback.weapon_type == "Melee":
         return solve_unlimited_weapon(player, defender, fallback)
     fallback_outcomes = build_damage_outcomes(
@@ -491,7 +492,7 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
                     proc_average = np.zeros(life + 1, dtype=np.float32)
                     if fallback_bleed > 0:
                         for outcome_index, outcome in enumerate(fallback_outcomes):
-                            state = 1 + outcome_index * BLEED_TICK_COUNT
+                            state = 1 + (len(damage_outcomes) + outcome_index) * BLEED_TICK_COUNT
                             proc_average += outcome.probability * _shift_down(
                                 below_turns[:, state], min(outcome.damage, life))
                     proc_turns = fallback_hit * fallback_bleed * proc_average[tick_life_index]
@@ -528,7 +529,7 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
 
 def solve_kill_time(player: Player, defender: Defender, damage_outcomes, ammo_outcomes,
                     hit_probability_value, bleed_proc_probability, clip_size,
-                    depleted_rows=None):
+                    depleted_rows=None, bleed_damage_outcomes=None):
     """Exact DP over (defender life, rank, bleed state).
 
     rank = clip_rounds + clips_left * (clip_size + 1); every turn lowers it by
@@ -543,8 +544,9 @@ def solve_kill_time(player: Player, defender: Defender, damage_outcomes, ammo_ou
     values (the fallback swap); without it the rank absorbs, and
     1 - kill_probability at the start is the ammo depletion percent."""
     life = defender.life
-    bleed_tick_damage, next_bleed_state, proc_bleed_state, state_count = \
-        build_bleed_tables(damage_outcomes)
+    bleed_damage_outcomes = bleed_damage_outcomes or damage_outcomes
+    bleed_tick_damage, next_bleed_state, proc_bleed_state, state_count = \\
+        build_bleed_tables(bleed_damage_outcomes)
 
     max_rounds_per_turn = max(rounds for rounds, _ in ammo_outcomes)
     max_rank = clip_size + player.clip_count * (clip_size + 1)
@@ -773,13 +775,20 @@ def run_combat(player: Player, defender: Defender, weapon: Weapon,
     bleed_probability = (weapon.bleed_proc_chance or 0) / 100
 
     # Run with the fallback swap at the depleted rank: every fight kills.
-    fallback_column = solve_fallback_column(player, defender, damage_outcomes, fallback)
+    fallback_outcomes = build_damage_outcomes(
+        player, defender, fallback.weapon_damage, fallback.deadeye_damage_bonus,
+        fallback.expose_crit_bonus, fallback.damage_bonus_pct,
+        fallback.puncture_chance, fallback.penetrate_bonus_pct)
+    combined_bleed_outcomes = damage_outcomes + fallback_outcomes
+    fallback_column = solve_fallback_column(
+        player, defender, damage_outcomes, fallback, combined_bleed_outcomes)
     fallback_kill_rows = np.ones((defender.life, fallback_column.shape[1]), dtype=np.float32)
     fallback_sum_rows = fallback_kill_rows + fallback_column[1:]
     expected_turns, _ = solve_kill_time(
         player, defender, damage_outcomes, ammo_outcomes, hit_probability_value,
         bleed_probability, weapon.clip_size,
-        depleted_rows=(fallback_kill_rows, fallback_sum_rows))
+        depleted_rows=(fallback_kill_rows, fallback_sum_rows),
+        bleed_damage_outcomes=combined_bleed_outcomes)
 
     depletion_percent = None
     if compute_depletion:
@@ -787,7 +796,8 @@ def run_combat(player: Player, defender: Defender, weapon: Weapon,
         # the chance the fight never depletes.
         _, kill_without_depletion = solve_kill_time(
             player, defender, damage_outcomes, ammo_outcomes, hit_probability_value,
-            bleed_probability, weapon.clip_size)
+            bleed_probability, weapon.clip_size,
+            bleed_damage_outcomes=combined_bleed_outcomes)
         depletion_percent = (1.0 - kill_without_depletion) * 100.0
 
     return CombatResult(
