@@ -475,17 +475,27 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
                 below_turns, _ = rank_columns[rank - 1]
                 column[1:] = 1 + below_turns.reshape(-1)[tick_read_index]
             else:
-                # Attack turn; no bleed procs on the fallback weapon.
+                # Attack turn; fallback weapon bonuses (including Bleed) use the
+                # same proc transition as the primary weapon.
                 grouped_outcomes: dict[int, float] = {}
                 for rounds_consumed, probability in fallback_ammo:
                     rank_below = rank - min(rounds_consumed, clip_rounds)
                     grouped_outcomes[rank_below] = grouped_outcomes.get(rank_below, 0.0) + probability
+                fallback_bleed = min(1.0, max(0.0, (fallback.bleed_proc_chance or 0) / 100))
                 for rank_below, probability in grouped_outcomes.items():
                     below_turns, damage_averaged_turns = rank_columns[rank_below]
                     non_proc_turns = (
                         fallback_miss * below_turns.reshape(-1)[tick_read_index]
-                        + fallback_hit * damage_averaged_turns.reshape(-1)[tick_read_index])
-                    column[1:] += probability * (1 + non_proc_turns)
+                        + fallback_hit * (1 - fallback_bleed)
+                        * damage_averaged_turns.reshape(-1)[tick_read_index])
+                    proc_average = np.zeros(life + 1, dtype=np.float32)
+                    if fallback_bleed > 0:
+                        for outcome_index, outcome in enumerate(fallback_outcomes):
+                            state = 1 + outcome_index * BLEED_TICK_COUNT
+                            proc_average += outcome.probability * _shift_down(
+                                below_turns[:, state], min(outcome.damage, life))
+                    proc_turns = fallback_hit * fallback_bleed * proc_average[tick_life_index]
+                    column[1:] += probability * (1 + non_proc_turns + proc_turns)
             damage_averaged_column = average_over_hit_damage(column, fallback_outcomes)
             rank_columns[rank] = (column, damage_averaged_column)
             for stale_rank in list(rank_columns):
@@ -494,13 +504,22 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
 
         # Depleted rank: free swap back to a full clip, then attack.
         new_turns = boundary.copy()
+        fallback_bleed = min(1.0, max(0.0, (fallback.bleed_proc_chance or 0) / 100))
         for rounds_consumed, probability in fallback_ammo:
             rank_below = max_rank - min(rounds_consumed, clip_size)
             below_turns, damage_averaged_turns = rank_columns[rank_below]
             non_proc_turns = (
                 fallback_miss * below_turns.reshape(-1)[tick_read_index]
-                + fallback_hit * damage_averaged_turns.reshape(-1)[tick_read_index])
-            new_turns[1:] += probability * (1 + non_proc_turns)
+                + fallback_hit * (1 - fallback_bleed)
+                * damage_averaged_turns.reshape(-1)[tick_read_index])
+            proc_average = np.zeros(life + 1, dtype=np.float32)
+            if fallback_bleed > 0:
+                for outcome_index, outcome in enumerate(fallback_outcomes):
+                    state = 1 + outcome_index * BLEED_TICK_COUNT
+                    proc_average += outcome.probability * _shift_down(
+                        below_turns[:, state], min(outcome.damage, life))
+            proc_turns = fallback_hit * fallback_bleed * proc_average[tick_life_index]
+            new_turns[1:] += probability * (1 + non_proc_turns + proc_turns)
         expected_turns = new_turns
         averaged_turns = average_over_hit_damage(expected_turns, fallback_outcomes)
 
@@ -645,23 +664,22 @@ def solve_unlimited_weapon(player: Player, defender: Defender, weapon: Weapon) -
         for state in range(state_count):
             after_tick = np.maximum(0, life_axis - tick_damage[state])
             next_bleed = next_state[state]
-            continuation = values[after_tick, next_bleed]
-            row = 1 + (1 - hit) * continuation
+            row = 1 + (1 - hit) * values[after_tick, next_bleed]
             if hit > 0:
                 non_proc = np.zeros(life + 1, dtype=np.float64)
                 proc = np.zeros(life + 1, dtype=np.float64)
                 for outcome_index, outcome in enumerate(outcomes):
-                    damaged = np.maximum(0, after_tick - outcome.damage)
-                    non_proc += outcome.probability * values[damaged, next_bleed]
+                    after_hit = np.maximum(0, life_axis - outcome.damage - tick_damage[state])
+                    non_proc += outcome.probability * values[after_hit, next_bleed]
                     if bleed > 0:
                         proc += outcome.probability * values[
-                            damaged, proc_state[outcome_index]]
+                            after_hit, proc_state[outcome_index]]
                 row += hit * ((1 - bleed) * non_proc + bleed * proc)
             updated[:, state] = row
         updated[0, :] = 0
         delta = float(np.max(np.abs(updated - values)))
         values = updated
-        if delta < 1e-8:
+        if delta < 1e-7:
             return float(values[life, 0])
     raise RuntimeError(f"{weapon.name}: unlimited-ammo combat solver did not converge.")
 
