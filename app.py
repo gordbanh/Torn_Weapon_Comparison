@@ -116,6 +116,10 @@ def number_widgets(prefix: str, fields, defaults) -> dict:
     values = {}
     for attr, label, help_text, min_value, max_value, step, kind in fields:
         default = getattr(defaults, attr)
+        # Optional weapon bonuses use None to mean "not equipped". Streamlit's
+        # number_input requires a numeric default, so display those as 0 instead.
+        if default is None:
+            default = 0
         key = f"{prefix}_{attr}"
         if kind == "bigint":
             values[attr] = big_int_input(label, key, int(default), help_text, int(min_value))
@@ -266,7 +270,12 @@ def apply_uploaded_settings():
                     if kind == "bigint":
                         set_big_int_state(key, int(data[section][attr]))
                     else:
-                        st.session_state[key] = type(getattr(defaults, attr))(data[section][attr])
+                        value = data[section][attr]
+                        # Optional bonuses are serialized as null when absent;
+                        # the corresponding numeric widgets represent that as 0.
+                        if value is None:
+                            value = 0
+                        st.session_state[key] = type(0.0 if kind == "float" else 0)(value)
         if data.get("weapons"):
             st.session_state["weapons_df"] = clean_weapons_df(pd.DataFrame(data["weapons"]))
             st.session_state["weapons_version"] = st.session_state.get("weapons_version", 0) + 1
