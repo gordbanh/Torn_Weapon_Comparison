@@ -108,7 +108,6 @@ def coverage_for(defender: "Defender", body_part: str) -> float:
 class Weapon:
     """One weapon. Leave a bonus as None when the weapon does not have it."""
     name: str = "Weapon"
-    weapon_type: str = "Firearm"                 # Firearm or Melee
     base_weapon: Optional[str] = None              # preset name, for the app's dropdown
     weapon_damage: float = 70.0
     weapon_accuracy: float = 60.0
@@ -121,6 +120,7 @@ class Weapon:
     damage_bonus_pct: Optional[float] = None       # weapon bonus such as Powerful / Specialist, additive
     puncture_chance: Optional[float] = None        # % chance per hit to ignore armor completely
     penetrate_bonus_pct: Optional[float] = None    # extra armor penetration %, added to the player's
+    weapon_type: str = "Firearm"                 # Firearm or Melee
 
     def key(self) -> dict:
         """Everything that affects the result (the name does not)."""
