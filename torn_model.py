@@ -231,7 +231,8 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError("Player strength and speed must be positive.")
     if defender.defense <= 0 or defender.dexterity <= 0:
         raise ValueError("Defender defense and dexterity must be positive.")
-    for w in (weapon, fallback):
+    weapons_to_validate = (weapon,) if weapon.weapon_type == "Melee" else (weapon, fallback)
+    for w in weapons_to_validate:
         if w.weapon_type not in ("Firearm", "Melee"):
             raise ValueError(f"{w.name}: weapon type must be Firearm or Melee.")
         if w.weapon_type == "Firearm" and w.clip_size < 1:
@@ -244,7 +245,7 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError(f"{weapon.name}: bleed chance must be between 0 and 100.")
     if weapon.penetrate_bonus_pct is not None and weapon.penetrate_bonus_pct < 0:
         raise ValueError(f"{weapon.name}: penetrate cannot be negative.")
-    for w in (weapon, fallback):
+    for w in weapons_to_validate:
         if w.bleed_proc_chance is not None and not 0 <= w.bleed_proc_chance <= 100:
             raise ValueError(f"{w.name}: bleed chance must be between 0 and 100.")
         if w.penetrate_bonus_pct is not None and not 0 <= w.penetrate_bonus_pct <= 100:
@@ -431,8 +432,8 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
                           fallback: Weapon, bleed_damage_outcomes=None):
     """Expected remaining turns once the ammo runs out.
 
-    The engine swaps to the baseline fallback weapon (no Bleed/Deadeye/Expose) on
-    the depleted turn and attacks that same turn; each further cycle has two
+    The engine swaps to the configured fallback weapon on the depleted turn
+    and attacks that same turn; each further cycle has two
     reload turns and then a free re-swap, so the phase repeats forever and the
     kill is guaranteed. The cycle closes through the depleted rank (free swap
     back to a full clip); its weight is the probability of a whole clip journey
