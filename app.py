@@ -518,8 +518,8 @@ if presets_applied:
 options_left, options_right = st.columns(2)
 with options_left:
     want_depletion = st.checkbox(
-        "Also compute ammo depletion %", value=False,
-        help="Chance the weapon runs dry before the kill. Turning this off roughly halves the run time.")
+        "Also compute ammo depletion % (firearms only)", value=False,
+        help="Chance a firearm runs dry before the kill. Melee weapons have unlimited attacks. Turning this off roughly halves the run time.")
 with options_right:
     want_parallel = st.checkbox(
         "Use multiple CPU cores (experimental)", value=False,
@@ -629,7 +629,7 @@ if saved and saved["rows"]:
             "Direct damage per attack": st.column_config.NumberColumn(
                 format="%,.1f", help="Hit chance x average damage per hit. Ignores Bleed damage."),
             "Ammo depleted %": st.column_config.NumberColumn(
-                format="%.2f", help="Chance the weapon runs out of ammo before the kill."),
+                format="%.2f", help="Chance a firearm runs out of ammo before the kill. Melee weapons do not use ammunition."),
         })
 
     chart_df = results_df.assign(Best=results_df["Expected TTK"] == best)
