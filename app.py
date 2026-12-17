@@ -163,7 +163,9 @@ def apply_weapon_presets(edited: pd.DataFrame, base: pd.DataFrame):
 
     for position in range(len(df)):
         if df.at[position, "weapon_type"] == "Melee":
-            df.at[position, "base_weapon"] = None
+            if pd.notna(df.at[position, "base_weapon"]):
+                df.at[position, "base_weapon"] = None
+                changed = True
             continue
         preset = df.at[position, "base_weapon"]
         if not isinstance(preset, str) or preset not in WEAPON_PRESETS:
