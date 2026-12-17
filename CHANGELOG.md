@@ -12,3 +12,9 @@ All notable user-facing changes to the Torn Weapon Calculator are documented her
 - Removed the pre-populated default weapon rows. Users now start with an empty Weapons table and add the weapons they want to compare.
 - Changed **Also compute ammo depletion %** to be unchecked by default.
 - Updated Base Weapon preset handling to compare rows by position so preset values can be applied to multiple changed rows in a single editor update, including after dynamic row changes.
+
+
+### Combat comparison updates
+- Added a fixed Base ArmaLite M-15A4 benchmark using 70.5 damage, 59.5 accuracy, no weapon bonuses, and the base ArmaLite rate-of-fire and clip-size preset. Scores are now expressed relative to this reference rather than the best weapon in the current comparison.
+- Expanded fallback weapon inputs to include the weapon bonus fields used by comparison weapons.
+- Applied fallback Deadeye, Expose, damage bonus, Puncture, and Penetrate values in its damage outcome calculation.
