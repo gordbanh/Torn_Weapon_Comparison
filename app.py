@@ -143,28 +143,40 @@ def weapons_to_df(weapons) -> pd.DataFrame:
 
 
 def apply_weapon_presets(edited: pd.DataFrame, base: pd.DataFrame):
-    """Fill rate of fire and clip size for rows whose Base weapon was just changed.
+    """Apply presets to every row whose Base weapon changed in this editor update.
 
-    `base` is the table the editor was given, `edited` what it returned. Only rows whose base
-    weapon differs from `base` are touched, so cells edited by hand afterwards are kept.
-    Returns (new table, whether anything changed)."""
-    df = edited.copy()
+    Compare by row position rather than DataFrame index. Streamlit's dynamic-row editor can
+    reindex rows after additions/deletions; positional comparison keeps preset lookups working
+    for every edited row in the same interaction. Manually edited values are preserved on rows
+    whose selected base weapon has not changed.
+    """
+    df = edited.copy().reset_index(drop=True)
+    previous_df = base.reset_index(drop=True)
     changed = False
-    for index in df.index:
-        preset = df.at[index, "base_weapon"]
+
+    for position in range(len(df)):
+        preset = df.at[position, "base_weapon"]
         if not isinstance(preset, str) or preset not in WEAPON_PRESETS:
             continue
-        previous = base.at[index, "base_weapon"] if index in base.index else None
+
+        previous = (
+            previous_df.at[position, "base_weapon"]
+            if position < len(previous_df)
+            else None
+        )
         if isinstance(previous, str) and previous == preset:
             continue
+
         rof_min, rof_max, clip_size, _ammo = WEAPON_PRESETS[preset]
-        df.at[index, "rate_of_fire_min"] = rof_min
-        df.at[index, "rate_of_fire_max"] = rof_max
-        df.at[index, "clip_size"] = clip_size
-        name = df.at[index, "name"]
+        df.at[position, "rate_of_fire_min"] = rof_min
+        df.at[position, "rate_of_fire_max"] = rof_max
+        df.at[position, "clip_size"] = clip_size
+
+        name = df.at[position, "name"]
         if not isinstance(name, str) or not name.strip() or name == previous:
-            df.at[index, "name"] = preset
+            df.at[position, "name"] = preset
         changed = True
+
     return df, changed
 
 
@@ -350,82 +362,110 @@ def run_batch(tasks: dict, parallel: bool, progress) -> dict:
 # Sidebar
 # ---------------------------------------------------------------------------
 
-st.session_state.setdefault("weapons_df", weapons_to_df(tm.DEFAULT_WEAPONS))
+st.session_state.setdefault("weapons_df", clean_weapons_df(pd.DataFrame(columns=WEAPON_COLUMNS)))
 st.session_state.setdefault("weapons_version", 0)
 st.session_state.setdefault("armor_sets_df", armor_sets_to_df(tm.DEFAULT_ARMOR_SETS))
 
 with st.sidebar:
-    st.header("Fight setup")
-    with st.expander("Attacker (you)", expanded=True):
-        player_values = number_widgets("player", PLAYER_FIELDS, tm.Player())
-    with st.expander("Defender (target)", expanded=True):
-        defender_values = number_widgets("defender", DEFENDER_FIELDS, tm.Defender())
-        armor_select_slot = st.container()
-    with st.expander("Fallback weapon (ammo ran out)"):
+    st.header("Settings")
+    with st.expander("Edit armor sets", expanded=False):
+        st.caption("Manage the armor presets available in the Defender settings. Add rows with the + at the bottom.")
+        armor_column_config = {
+            "name": st.column_config.TextColumn("Set"),
+            "body_armor": st.column_config.NumberColumn(
+                "Body armor", min_value=0.0, format="%.1f", help="Armor on every part except the head."),
+            "head_armor": st.column_config.NumberColumn("Head armor", min_value=0.0, format="%.1f"),
+        }
+        for part in tm.COVERAGE_PARTS:
+            armor_column_config[f"{part}_coverage_pct"] = st.column_config.NumberColumn(
+                f"{part.title()} cov %", min_value=0.0, max_value=100.0, format="%.1f",
+                help=f"Chance a hit on the {part} lands on armor.")
+        armor_df = st.data_editor(
+            st.session_state["armor_sets_df"], key="armor_editor", num_rows="dynamic",
+            hide_index=True, width="stretch", column_config=armor_column_config)
+        st.session_state["armor_sets_df"] = armor_df
+        armor_sets, armor_errors = parse_armor_sets(armor_df)
+        for message in armor_errors:
+            st.error(message)
+
+    with st.expander("Fallback weapon (ammo ran out)", expanded=False):
         st.caption("Swapped in when the main weapon is empty. No Bleed, Deadeye or Expose.")
         fallback_values = number_widgets("fb", FALLBACK_FIELDS, tm.DEFAULT_FALLBACK)
 
-player = tm.Player(**player_values)
-fallback = tm.Weapon(name="Fallback", **fallback_values)
+    st.divider()
+    st.subheader("Save / load")
+
+player_values = {}
+defender_values = {}
 
 # ---------------------------------------------------------------------------
 # Main page
 # ---------------------------------------------------------------------------
 
 st.title("🎯 Torn weapon calculator")
-st.caption("Bleed / Deadeye / Expose. Edit the table, hit Calculate, and compare expected turns to kill.")
+st.caption("Add the weapons you want to compare, then calculate expected turns to kill.")
 
-with st.expander("Armor sets (edit)"):
+with st.expander("Fight settings · Attacker and Defender", expanded=False):
+    attacker_col, defender_col = st.columns(2, gap="large")
+    with attacker_col:
+        st.markdown("#### Attacker")
+        player_values = number_widgets("player", PLAYER_FIELDS, tm.Player())
+    with defender_col:
+        st.markdown("#### Defender")
+        defender_values = number_widgets("defender", DEFENDER_FIELDS, tm.Defender())
+        armor_sets, armor_errors = parse_armor_sets(st.session_state["armor_sets_df"])
+        if not armor_sets:
+            armor_sets = list(tm.DEFAULT_ARMOR_SETS)
+            st.warning("No valid armor sets, so the built-in ones are being used.")
+        armor_names = [a.name for a in armor_sets]
+        if st.session_state.get("armor_choice") not in armor_names:
+            st.session_state.pop("armor_choice", None)
+        armor_choice = st.selectbox(
+            "Armor set", armor_names, key="armor_choice",
+            help="Choose the armor worn by the defender. Edit presets from Settings in the sidebar.")
+
+player = tm.Player(**player_values)
+defender = next(a for a in armor_sets if a.name == armor_choice).apply_to(tm.Defender(**defender_values))
+fallback = tm.Weapon(name="Fallback", **fallback_values)
+
+with st.sidebar:
     st.caption("One row per armor set. Armor is the armor value; coverage % is how much of each body part the "
                "armor protects, treated as the chance a hit on that part lands on armor (left and right limbs "
                "share a value). Pick the set to fight against with the Armor set dropdown in the sidebar. "
                "Add rows with the + at the bottom of the table.")
-    armor_column_config = {
-        "name": st.column_config.TextColumn("Set"),
-        "body_armor": st.column_config.NumberColumn(
-            "Body armor", min_value=0.0, format="%.1f", help="Armor on every part except the head."),
-        "head_armor": st.column_config.NumberColumn("Head armor", min_value=0.0, format="%.1f"),
-    }
-    for part in tm.COVERAGE_PARTS:
-        armor_column_config[f"{part}_coverage_pct"] = st.column_config.NumberColumn(
-            f"{part.title()} cov %", min_value=0.0, max_value=100.0, format="%.1f",
-            help=f"Chance a hit on the {part} lands on armor.")
-    armor_df = st.data_editor(
-        st.session_state["armor_sets_df"], key="armor_editor", num_rows="dynamic",
-        hide_index=True, width="stretch", column_config=armor_column_config)
-    armor_sets, armor_errors = parse_armor_sets(armor_df)
-    for message in armor_errors:
-        st.error(message)
+armor_df = st.session_state["armor_sets_df"]
+armor_sets, armor_errors = parse_armor_sets(armor_df)
 if not armor_sets:
     armor_sets = list(tm.DEFAULT_ARMOR_SETS)
     st.warning("No valid armor sets, so the built-in ones are being used.")
-armor_names = [a.name for a in armor_sets]
-if st.session_state.get("armor_choice") not in armor_names:
-    st.session_state.pop("armor_choice", None)
-with armor_select_slot:
-    armor_choice = st.selectbox(
-        "Armor set", armor_names, key="armor_choice",
-        help="The defender wears this set. Add or edit sets in the \"Armor sets (edit)\" section on the main page.")
-chosen_armor = next(a for a in armor_sets if a.name == armor_choice)
-defender = chosen_armor.apply_to(tm.Defender(**defender_values))
 
 st.subheader("Weapons")
-st.caption("One row per weapon. Pick a Base weapon to fill in its rate of fire and clip size, then change "
-           "any cell by hand if you need to. Damage and accuracy are not filled in. "
-           "Leave Bleed, Deadeye or Expose blank if the weapon does not have it. "
-           "Use the + at the bottom of the table to add rows, or select a row and press Delete.")
+st.caption("Add one row for each weapon you want to compare. Choose a Base weapon to populate its rate of fire and clip size. Damage and accuracy are entered manually; leave optional bonuses blank when they do not apply.")
+show_advanced_weapon_columns = st.toggle(
+    "Show advanced firing details (RoF min, RoF max, Clip size)",
+    value=False,
+    help="These columns are hidden by default to keep the weapon editor compact.")
+visible_weapon_columns = [
+    "name", "base_weapon", "weapon_damage", "weapon_accuracy",
+    "bleed_proc_chance", "deadeye_damage_bonus", "expose_crit_bonus",
+    "damage_bonus_pct", "puncture_chance", "penetrate_bonus_pct",
+]
+if show_advanced_weapon_columns:
+    visible_weapon_columns[4:4] = ["rate_of_fire_min", "rate_of_fire_max", "clip_size"]
 
+weapons_editor_key = f"weapons_editor_{st.session_state['weapons_version']}"
 weapons_df = st.data_editor(
     st.session_state["weapons_df"],
-    key=f"weapons_editor_{st.session_state['weapons_version']}",
+    key=weapons_editor_key,
     num_rows="dynamic",
     hide_index=True,
     width="stretch",
+    column_order=visible_weapon_columns,
     column_config={
         "name": st.column_config.TextColumn("Weapon", help="Any label you like."),
         "base_weapon": st.column_config.SelectboxColumn(
             "Base weapon", options=list(WEAPON_PRESETS), required=False,
-            help="Choose a weapon to fill in Rate of fire and Clip size. You can still edit those cells."),
+            help="Choose a weapon to fill in RoF min, RoF max and Clip size. Enable advanced firing details to view or override them."),
         "weapon_damage": st.column_config.NumberColumn("Damage", min_value=0.1, format="%.2f"),
         "weapon_accuracy": st.column_config.NumberColumn("Accuracy", min_value=0.0, format="%.2f"),
         "rate_of_fire_min": st.column_config.NumberColumn("RoF min", min_value=1, step=1, format="%,d"),
@@ -458,7 +498,7 @@ if presets_applied:
 options_left, options_right = st.columns(2)
 with options_left:
     want_depletion = st.checkbox(
-        "Also compute ammo depletion %", value=True,
+        "Also compute ammo depletion %", value=False,
         help="Chance the weapon runs dry before the kill. Turning this off roughly halves the run time.")
 with options_right:
     want_parallel = st.checkbox(
@@ -599,8 +639,6 @@ if saved and saved["rows"]:
 # ---------------------------------------------------------------------------
 
 with st.sidebar:
-    st.divider()
-    st.subheader("Save / load")
     settings_blob = json.dumps({
         "player": asdict(player),
         "defender": asdict(defender),

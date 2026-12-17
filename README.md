@@ -14,7 +14,7 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
   prints the default comparison table.
 - `weapon_presets.py` - default rate of fire and clip size for 82 Torn weapons, used by the Base weapon
   dropdown. Edit or add rows here to change the presets.
-- `app.py` - the Streamlit UI. Sidebar inputs are generated from the `*_FIELDS` lists at the top.
+- `app.py` - the Streamlit UI. Attacker and Defender inputs are generated from the `*_FIELDS` lists at the top; weapon comparison is the primary page workflow.
 
 ## Changing things
 
@@ -34,10 +34,9 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
   hit on that part lands on armor (otherwise no armor applies).
   Edits last for the browser session; use Download settings to keep them, or edit `DEFAULT_ARMOR_SETS`
   in `torn_model.py` to change the built-in presets for everyone.
-- Base weapon: pick a weapon in the weapons table to fill in its rate of fire and clip size; those cells can
-  still be edited by hand afterwards. Damage and accuracy are not filled in.
+- Base weapon: pick a weapon in the Weapons table to fill in RoF min, RoF max and Clip size. Those fields are hidden by default and can be shown with the advanced firing details toggle; they remain editable. Damage and accuracy are not filled in.
 - Large stats (strength, speed, defense, dexterity, life) are text boxes that accept and show commas.
-- Defaults live in the dataclasses and in `DEFAULT_WEAPONS` in `torn_model.py`.
+- Default stat values live in the dataclasses. The Weapons table starts empty so you can add only the weapons you want to compare. Historical model presets remain defined in `torn_model.py` but are not automatically loaded into the editor.
 
 ## Notes
 
