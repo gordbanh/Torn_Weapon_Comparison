@@ -64,7 +64,7 @@ FALLBACK_FIELDS = [
     ("penetrate_bonus_pct", "Penetrate %", None, 0.0, 100.0, 1.0, "float"),
 ]
 
-TEXT_WEAPON_COLUMNS = ["name", "base_weapon"]
+TEXT_WEAPON_COLUMNS = ["name", "base_weapon", "weapon_type"]
 NUMERIC_WEAPON_COLUMNS = ["weapon_damage", "weapon_accuracy", "rate_of_fire_min",
                           "rate_of_fire_max", "clip_size", "bleed_proc_chance",
                           "deadeye_damage_bonus", "expose_crit_bonus", "damage_bonus_pct", "puncture_chance",
@@ -140,6 +140,7 @@ def clean_weapons_df(df: pd.DataFrame) -> pd.DataFrame:
     for column in NUMERIC_WEAPON_COLUMNS:
         df[column] = pd.to_numeric(df[column], errors="coerce")
     df["name"] = df["name"].astype(object)
+    df["weapon_type"] = df["weapon_type"].fillna("Firearm").replace("", "Firearm").astype(object)
     df["base_weapon"] = df["base_weapon"].where(df["base_weapon"].isin(WEAPON_PRESETS.keys()), None).astype(object)
     return df
 
@@ -161,6 +162,9 @@ def apply_weapon_presets(edited: pd.DataFrame, base: pd.DataFrame):
     changed = False
 
     for position in range(len(df)):
+        if df.at[position, "weapon_type"] == "Melee":
+            df.at[position, "base_weapon"] = None
+            continue
         preset = df.at[position, "base_weapon"]
         if not isinstance(preset, str) or preset not in WEAPON_PRESETS:
             continue
@@ -202,7 +206,10 @@ def parse_weapons(df: pd.DataFrame):
         if row.isna().all():
             continue
         label = row["name"] if isinstance(row["name"], str) and row["name"].strip() else f"Row {index + 1}"
-        missing = [c for c in REQUIRED_WEAPON_COLUMNS if pd.isna(row[c])]
+        required = ["weapon_damage", "weapon_accuracy"]
+        if row.get("weapon_type", "Firearm") != "Melee":
+            required += ["rate_of_fire_min", "rate_of_fire_max", "clip_size"]
+        missing = [c for c in required if pd.isna(row[c])]
         if missing:
             errors.append(f"{label}: fill in {', '.join(missing)}.")
             continue
@@ -217,6 +224,7 @@ def parse_weapons(df: pd.DataFrame):
         base_weapon = row["base_weapon"] if isinstance(row["base_weapon"], str) else None
         weapons.append(tm.Weapon(
             name=name,
+            weapon_type=(row.get("weapon_type") if row.get("weapon_type") in ("Firearm", "Melee") else "Firearm"),
             base_weapon=base_weapon,
             weapon_damage=float(row["weapon_damage"]),
             weapon_accuracy=float(row["weapon_accuracy"]),
@@ -245,6 +253,7 @@ def apply_uploaded_settings():
         return
     try:
         data = json.load(uploaded)
+        st.session_state["fb_weapon_type"] = data.get("fallback", {}).get("weapon_type", "Firearm")
         for prefix, fields, defaults, section in (
                 ("player", PLAYER_FIELDS, tm.Player(), "player"),
                 ("defender", DEFENDER_FIELDS, tm.Defender(), "defender"),
@@ -395,8 +404,10 @@ with st.sidebar:
             st.error(message)
 
     with st.expander("Fallback weapon (ammo ran out)", expanded=False):
-        st.caption("Swapped in when the main weapon is empty. Supports the same weapon bonuses as the comparison table.")
+        st.caption("Used when a firearm runs out of ammunition. A melee fallback attacks indefinitely and does not reload.")
+        fallback_type = st.selectbox("Weapon type", ["Firearm", "Melee"], key="fb_weapon_type")
         fallback_values = number_widgets("fb", FALLBACK_FIELDS, tm.DEFAULT_FALLBACK)
+        fallback_values["weapon_type"] = fallback_type
 
     st.divider()
     st.subheader("Save / load")
@@ -446,13 +457,13 @@ if not armor_sets:
     st.warning("No valid armor sets, so the built-in ones are being used.")
 
 st.subheader("Weapons")
-st.caption("Add one row for each weapon you want to compare. Choose a Base weapon to populate its rate of fire and clip size. Damage and accuracy are entered manually; leave optional bonuses blank when they do not apply.")
+st.caption("Add one row per weapon. Select Firearm or Melee; both use the same damage and bonus rules. Melee ignores RoF and clip size. Firearms can use a base preset.")
 show_advanced_weapon_columns = st.toggle(
     "Show advanced firing details (RoF min, RoF max, Clip size)",
     value=False,
     help="These columns are hidden by default to keep the weapon editor compact.")
 visible_weapon_columns = [
-    "name", "base_weapon", "weapon_damage", "weapon_accuracy",
+    "name", "weapon_type", "base_weapon", "weapon_damage", "weapon_accuracy",
     "bleed_proc_chance", "deadeye_damage_bonus", "expose_crit_bonus",
     "damage_bonus_pct", "puncture_chance", "penetrate_bonus_pct",
 ]
@@ -469,6 +480,7 @@ weapons_df = st.data_editor(
     column_order=visible_weapon_columns,
     column_config={
         "name": st.column_config.TextColumn("Weapon", help="Any label you like."),
+        "weapon_type": st.column_config.SelectboxColumn("Type", options=["Firearm", "Melee"], required=True),
         "base_weapon": st.column_config.SelectboxColumn(
             "Base weapon", options=list(WEAPON_PRESETS), required=False,
             help="Choose a weapon to fill in RoF min, RoF max and Clip size. Enable advanced firing details to view or override them."),
@@ -633,8 +645,7 @@ if saved and saved["rows"]:
             "- **Expected TTK**: expected number of turns (attacks, reloads and Bleed ticks each use a turn) "
             "to take the defender from full life to zero.\n"
             "- **Benchmark score**: relative to the fixed Base ArmaLite M-15A4 reference (70.5 damage, 59.5 accuracy, no bonuses, base ArmaLite firing details). 100 matches the reference; higher is better.\n"
-            "- **Ammo depleted %**: chance the main weapon runs dry first. After that the fallback weapon takes over, "
-            "and the TTK already includes that.\n"
+            "- **Ammo depleted %**: chance a firearm runs dry first. A configured fallback takes over; melee weapons do not deplete.\n"
             "- **Direct damage per attack** ignores Bleed, so it understates Bleed weapons.")
 
     with st.expander("Per-hit damage breakdown"):
@@ -650,15 +661,45 @@ if saved and saved["rows"]:
                 selected.deadeye_damage_bonus, selected.expose_crit_bonus,
                 selected.damage_bonus_pct, selected.puncture_chance,
                 selected.penetrate_bonus_pct)
-            st.caption("Damage of a single hit that lands, and how likely each value is.")
-            st.dataframe(
-                pd.DataFrame({"Damage": [o.damage for o in outcomes],
-                              "Probability %": [o.probability * 100 for o in outcomes]}),
-                hide_index=True,
-                column_config={"Damage": st.column_config.NumberColumn(format="%,d"),
-                               "Probability %": st.column_config.NumberColumn(format="%.2f")})
-            st.caption(f"Hit chance with this weapon: "
-                       f"{tm.compute_hit_probability(player, defender, selected.weapon_accuracy) * 100:.1f}%")
+            st.caption("Location probabilities and conditional damage are derived from the same combat hit table, armor coverage, and weapon bonuses used by the simulator.")
+            parts = tm.build_body_part_breakdown(player, defender, selected)
+            by_name = {part["part"]: part for part in parts}
+            left_names = ["Head", "Throat", "Heart", "Arm", "Hand"]
+            right_names = ["Chest", "Stomach", "Groin", "Leg", "Foot"]
+            def callout(name):
+                item = by_name[name]
+                probability = item["hit_probability_pct"]
+                damage = item["expected_damage_when_hit"]
+                contribution = item["damage_contribution_pct"]
+                return (
+                    f'<div class="part-card"><div class="part-head"><b>{name}</b>'
+                    f'<span>{probability:.2f}% hit chance</span></div>'
+                    f'<div class="part-damage">{damage:,.1f} <small>damage / hit</small></div>'
+                    f'<div class="part-track"><div style="width:{contribution:.1f}%"></div></div>'
+                    f'<small>{contribution:.1f}% of expected direct damage</small></div>'
+                )
+            left_html = "".join(callout(name) for name in left_names)
+            right_html = "".join(callout(name) for name in right_names)
+            st.markdown(
+                '<style>.body-breakdown{display:grid;grid-template-columns:1fr 170px 1fr;gap:12px;align-items:center}'
+                '.part-card{border:1px solid rgba(128,128,128,.3);border-radius:10px;padding:10px;margin:6px 0}'
+                '.part-head{display:flex;justify-content:space-between;gap:8px;font-size:13px}'
+                '.part-head span,.part-card small{opacity:.72;font-size:11px}'
+                '.part-damage{font-size:20px;font-weight:650;margin:5px 0}'
+                '.part-track{height:6px;background:rgba(128,128,128,.2);border-radius:6px;overflow:hidden}'
+                '.part-track div{height:100%;background:#2ea043;border-radius:6px}'
+                '.body-silhouette{width:100%;height:auto;max-height:430px}'
+                '@media(max-width:700px){.body-breakdown{grid-template-columns:1fr}.body-silhouette{max-height:240px}}</style>'
+                f'<div class="body-breakdown"><div>{left_html}</div>'
+                '<svg class="body-silhouette" viewBox="0 0 180 420" role="img" aria-label="Human body silhouette">'
+                '<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity=".82">'
+                '<circle cx="90" cy="35" r="23" fill="rgba(128,128,128,.18)"/>'
+                '<path d="M72 65 Q90 56 108 65 L120 145 L108 205 L100 260 L112 390 M80 260 L68 390 M60 85 L30 190 L18 260 M120 85 L150 190 L162 260 M60 85 Q90 105 120 85 M60 145 L120 145 M72 205 L108 205"/>'
+                '<path d="M72 65 L60 85 L50 160 M108 65 L120 85 L130 160"/>'
+                '</g><g fill="#2ea043"><circle cx="90" cy="35" r="4"/><circle cx="90" cy="85" r="4"/><circle cx="90" cy="145" r="4"/><circle cx="90" cy="205" r="4"/><circle cx="68" cy="300" r="4"/><circle cx="112" cy="300" r="4"/></g>'
+                '</svg><div>' + right_html + '</div></div>',
+                unsafe_allow_html=True)
+            st.caption("The bars show each location's share of expected direct damage. Bleed is reflected in TTK, not in the per-hit location chart.")
 
 # ---------------------------------------------------------------------------
 # Sidebar: save / load settings (after the widgets so it sits at the bottom)
