@@ -538,7 +538,7 @@ if run_clicked:
     if not weapons:
         st.warning("Add at least one complete weapon row.")
     else:
-        tasks, task_names, problems = {}, {}, []
+        tasks, task_names, task_types, problems = {}, {}, {}, []
         for weapon in weapons:
             try:
                 tm.validate(player, defender, weapon, fallback)
@@ -549,6 +549,7 @@ if run_clicked:
             key = json.dumps(args, sort_keys=True)
             tasks[key] = args
             task_names[key] = weapon.name
+            task_types[key] = weapon.weapon_type
         for message in problems:
             st.error(message)
 
@@ -579,6 +580,7 @@ if run_clicked:
                     continue
                 rows.append({
                     "Weapon": task_names[key],
+                    "Type": task_types[key],
                     "Expected TTK": result["expected_turns_to_kill"],
                     "Reference TTK": reference_result["expected_turns_to_kill"],
                     "Hit chance %": result["hit_probability"] * 100,
@@ -637,7 +639,7 @@ if saved and saved["rows"]:
                  y=alt.Y("Weapon:N", sort="x", title=None),
                  x=alt.X("Expected TTK:Q", title="Expected turns to kill (lower is better)"),
                  color=alt.condition("datum.Best", alt.value("#2ea043"), alt.value("#6e7681")),
-                 tooltip=["Weapon", alt.Tooltip("Expected TTK:Q", format=".2f"),
+                 tooltip=["Weapon", "Type", alt.Tooltip("Expected TTK:Q", format=".2f"),
                           alt.Tooltip("Benchmark score:Q", format=".1f")])
              .properties(height=max(120, 42 * len(chart_df))))
     st.altair_chart(chart, width="stretch")
