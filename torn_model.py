@@ -449,6 +449,8 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
         fallback.penetrate_bonus_pct)
     fallback_ammo = build_ammo_outcomes(player, fallback.rate_of_fire_min, fallback.rate_of_fire_max)
     fallback_hit = compute_hit_probability(player, defender, fallback.weapon_accuracy)
+    if fallback_hit <= 0 or sum(o.damage * o.probability for o in fallback_outcomes) <= 0:
+        raise ValueError(f"{fallback.name}: fallback weapon must hit and deal positive damage.")
     fallback_miss = 1 - fallback_hit
     clip_size = fallback.clip_size
     max_rank = clip_size + player.clip_count * (clip_size + 1)
@@ -656,6 +658,10 @@ def solve_unlimited_values(player: Player, defender: Defender, weapon: Weapon,
     bleed_damage_outcomes = bleed_damage_outcomes or outcomes
     offset = max(0, len(bleed_damage_outcomes) - len(outcomes))
     hit = compute_hit_probability(player, defender, weapon.weapon_accuracy)
+    if hit <= 0:
+        raise ValueError(f"{weapon.name}: this weapon never hits, so the fight never ends.")
+    if sum(outcome.damage * outcome.probability for outcome in outcomes) <= 0:
+        raise ValueError(f"{weapon.name}: this weapon deals no damage, so the fight never ends.")
     bleed = min(1.0, max(0.0, (weapon.bleed_proc_chance or 0) / 100))
     tick_damage, next_state, _, state_count = build_bleed_tables(bleed_damage_outcomes)
     proc_states = [1 + (offset + i) * BLEED_TICK_COUNT for i in range(len(outcomes))]
