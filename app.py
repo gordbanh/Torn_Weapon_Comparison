@@ -656,11 +656,6 @@ if saved and saved["rows"]:
         if selected is None:
             st.caption("That weapon is no longer in the table.")
         else:
-            outcomes = tm.build_damage_outcomes(
-                player, defender, selected.weapon_damage,
-                selected.deadeye_damage_bonus, selected.expose_crit_bonus,
-                selected.damage_bonus_pct, selected.puncture_chance,
-                selected.penetrate_bonus_pct)
             st.caption("Location probabilities and conditional damage are derived from the same combat hit table, armor coverage, and weapon bonuses used by the simulator.")
             parts = tm.build_body_part_breakdown(player, defender, selected)
             by_name = {part["part"]: part for part in parts}
@@ -696,7 +691,7 @@ if saved and saved["rows"]:
                 '<circle cx="90" cy="35" r="23" fill="rgba(128,128,128,.18)"/>'
                 '<path d="M72 65 Q90 56 108 65 L120 145 L108 205 L100 260 L112 390 M80 260 L68 390 M60 85 L30 190 L18 260 M120 85 L150 190 L162 260 M60 85 Q90 105 120 85 M60 145 L120 145 M72 205 L108 205"/>'
                 '<path d="M72 65 L60 85 L50 160 M108 65 L120 85 L130 160"/>'
-                '</g><g fill="#2ea043"><circle cx="90" cy="35" r="4"/><circle cx="90" cy="85" r="4"/><circle cx="90" cy="145" r="4"/><circle cx="90" cy="205" r="4"/><circle cx="68" cy="300" r="4"/><circle cx="112" cy="300" r="4"/></g>'
+                '</g><g stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 5" opacity=".55" fill="none"><path d="M0 42 L66 42 M0 115 L66 115 M0 190 L66 190 M0 265 L66 265 M0 340 L66 340 M114 42 L180 42 M114 115 L180 115 M114 190 L180 190 M114 265 L180 265 M114 340 L180 340"/></g><g fill="#2ea043"><circle cx="90" cy="35" r="4"/><circle cx="90" cy="85" r="4"/><circle cx="90" cy="145" r="4"/><circle cx="90" cy="205" r="4"/><circle cx="68" cy="300" r="4"/><circle cx="112" cy="300" r="4"/></g>'
                 '</svg><div>' + right_html + '</div></div>',
                 unsafe_allow_html=True)
             st.caption("The bars show each location's share of expected direct damage. Bleed is reflected in TTK, not in the per-hit location chart.")
