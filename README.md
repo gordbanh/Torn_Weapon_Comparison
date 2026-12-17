@@ -22,9 +22,6 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
   model, then add one line to `PLAYER_FIELDS` / `DEFENDER_FIELDS` in `app.py`.
 - New weapon bonus: add a field to `Weapon`, add its column to `WEAPON_COLUMNS` and the
   `column_config` in `app.py`, and read it in `parse_weapons`.
-- Weapon type: `Weapon.weapon_type` is `Firearm` or `Melee` (defaults to `Firearm` for older settings). Both types share hit, damage, armor, critical-hit, and bonus calculations. Melee ignores RoF and clip size and has unlimited attacks; it never reloads, depletes ammo, or switches to fallback.
-- Fallback weapons: a firearm can switch to a firearm or melee fallback when its ammo runs out. Fallback weapons support Bleed, Deadeye, Expose, Damage bonus, Puncture, and Penetrate. A melee fallback has unlimited attacks.
-- Per-hit body breakdown: the 10 displayed locations aggregate left/right limbs from the original hit table. Hit probability and conditional damage are calculated from the same armor and bonus rules as the combat model.
 - Damage bonuses are additive: player Damage bonus % + the weapon's Damage bonus % column
   (Powerful, Specialist). Deadeye is separate and multiplicative: it multiplies the critical
   damage multiplier (head, throat, heart), so Deadeye 100 doubles critical hit damage.
@@ -43,7 +40,7 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
 
 ## Notes
 
-- Firearm comparisons use dynamic programming; melee uses an unlimited-ammo expected-turn solver. Results are cached
+- Each weapon takes about 7-15 seconds (two dynamic-programming passes). Results are cached
   while the app is running, so changing one weapon only recomputes that one.
 - "Also compute ammo depletion %" off roughly halves the time.
 - Hosting: push the folder to GitHub and deploy on Streamlit Community Cloud (free).
