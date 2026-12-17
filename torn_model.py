@@ -225,7 +225,7 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError("Armor values cannot be negative.")
     if any(not 0 <= getattr(defender, f"{part}_coverage_pct") <= 100 for part in COVERAGE_PARTS):
         raise ValueError("Armor coverage must be between 0 and 100.")
-    if player.clip_count < 1:
+    if weapon.weapon_type != "Melee" and player.clip_count < 1:
         raise ValueError("Clip count must be at least 1.")
     if player.strength <= 0 or player.speed <= 0:
         raise ValueError("Player strength and speed must be positive.")
