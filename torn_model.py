@@ -790,7 +790,8 @@ def run_combat(player: Player, defender: Defender, weapon: Weapon,
         player, defender, fallback.weapon_damage, fallback.deadeye_damage_bonus,
         fallback.expose_crit_bonus, fallback.damage_bonus_pct,
         fallback.puncture_chance, fallback.penetrate_bonus_pct)
-    combined_bleed_outcomes = damage_outcomes + fallback_outcomes
+    combined_bleed_outcomes = damage_outcomes + (
+        fallback_outcomes if (fallback.bleed_proc_chance or 0) > 0 else [])
     fallback_column = solve_fallback_column(
         player, defender, damage_outcomes, fallback, combined_bleed_outcomes)
     fallback_kill_rows = np.ones((defender.life, fallback_column.shape[1]), dtype=np.float32)
