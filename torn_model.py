@@ -122,6 +122,7 @@ class Weapon:
     damage_bonus_pct: Optional[float] = None       # weapon bonus such as Powerful / Specialist, additive
     puncture_chance: Optional[float] = None        # % chance per hit to ignore armor completely
     penetrate_bonus_pct: Optional[float] = None    # extra armor penetration %, added to the player's
+    weapon_type: str = "Firearm"                   # "Firearm" or "Melee" (melee: one attack per turn, no ammo)
 
     def key(self) -> dict:
         """Everything that affects the result (the name does not)."""
@@ -129,6 +130,14 @@ class Weapon:
         data.pop("name")
         data.pop("base_weapon")
         return data
+
+
+FIREARM, MELEE = "Firearm", "Melee"
+WEAPON_TYPES = (FIREARM, MELEE)
+
+
+def is_melee(weapon: "Weapon") -> bool:
+    return weapon.weapon_type == MELEE
 
 
 # Armor sets offered in the app's dropdown. Edit this list to change the built-in presets
@@ -249,17 +258,21 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError("Armor values cannot be negative.")
     if any(not 0 <= getattr(defender, f"{part}_coverage_pct") <= 100 for part in COVERAGE_PARTS):
         raise ValueError("Armor coverage must be between 0 and 100.")
-    if player.clip_count < 1:
+    if weapon.weapon_type not in WEAPON_TYPES:
+        raise ValueError(f"{weapon.name}: weapon type must be Firearm or Melee.")
+    if not is_melee(weapon) and player.clip_count < 1:
         raise ValueError("Clip count must be at least 1.")
     if player.strength <= 0 or player.speed <= 0:
         raise ValueError("Player strength and speed must be positive.")
     if defender.defense <= 0 or defender.dexterity <= 0:
         raise ValueError("Defender defense and dexterity must be positive.")
-    for w in (weapon, fallback):
-        if w.clip_size < 1:
-            raise ValueError(f"{w.name}: clip size must be at least 1.")
-        if w.rate_of_fire_min < 1 or w.rate_of_fire_min > w.rate_of_fire_max:
-            raise ValueError(f"{w.name}: rate of fire needs 1 <= min <= max.")
+    # Melee weapons have no rate of fire, clip or ammo, and never use the fallback weapon.
+    for w in ((weapon,) if is_melee(weapon) else (weapon, fallback)):
+        if not is_melee(w):
+            if w.clip_size < 1:
+                raise ValueError(f"{w.name}: clip size must be at least 1.")
+            if w.rate_of_fire_min < 1 or w.rate_of_fire_min > w.rate_of_fire_max:
+                raise ValueError(f"{w.name}: rate of fire needs 1 <= min <= max.")
         if w.weapon_damage <= 0:
             raise ValueError(f"{w.name}: weapon damage must be positive.")
     if weapon.bleed_proc_chance is not None and not 0 <= weapon.bleed_proc_chance <= 100:
@@ -677,6 +690,47 @@ def solve_kill_time(player: Player, defender: Defender, damage_outcomes, ammo_ou
     return expected_turns, start_kill
 
 
+def solve_unlimited_ammo(damage_outcomes, life: int, hit_probability_value: float,
+                         bleed_proc_probability: float) -> float:
+    """Expected turns to kill with a weapon that never runs out of ammo (melee).
+
+    Same turn rules as solve_kill_time (one attack per turn, hit or miss, Bleed ticks landing the turn
+    after a proc, a new proc replacing the old Bleed), but with no clip, reload or ammo state: the
+    state is just (defender life, Bleed state). Lives are solved in increasing order. The only
+    dependencies within one life (a miss while no Bleed is ticking, or a zero-damage hit) are folded
+    into a small matrix that is inverted once, so the result is exact."""
+    tick_damage, next_state, proc_state, state_count = build_bleed_tables(damage_outcomes)
+    damages = np.array([o.damage for o in damage_outcomes], dtype=np.int64)
+    probabilities = np.array([o.probability for o in damage_outcomes], dtype=np.float64)
+    hit, proc = hit_probability_value, bleed_proc_probability
+
+    zero_probability = float(probabilities[damages <= 0].sum())
+    same_life = np.zeros((state_count, state_count))
+    for state in range(state_count):
+        if tick_damage[state] != 0:
+            continue
+        same_life[state, next_state[state]] += (1 - hit) + hit * (1 - proc) * zero_probability
+        for index in np.flatnonzero(damages <= 0):
+            same_life[state, proc_state[index]] += hit * proc * probabilities[index]
+    inverse = np.linalg.inv(np.eye(state_count) - same_life)
+
+    expected = np.zeros((life + 1, state_count))    # expected[l, s]: turns left at life l, Bleed state s
+    averaged = np.zeros((life + 1, state_count))    # averaged[x, s] = sum_d P(d) * expected[max(0, x - d), s]
+    for current in range(1, life + 1):
+        after_tick = np.maximum(0, current - tick_damage)
+        # Rows at `current` are still zero here, so reads of the current life contribute nothing and
+        # the matrix above supplies them. That also makes this the d >= 1 part of averaged[current].
+        averaged[current] = probabilities @ expected[np.maximum(0, current - damages)]
+        total = ((1 - hit) * expected[after_tick, next_state]
+                 + hit * (1 - proc) * averaged[after_tick, next_state])
+        if proc > 0:
+            below = np.maximum(0, after_tick[np.newaxis, :] - damages[:, np.newaxis])
+            total += hit * proc * (probabilities @ expected[below, proc_state[:, np.newaxis]])
+        expected[current] = inverse @ (1.0 + total)
+        averaged[current] += zero_probability * expected[current]
+    return float(expected[life, 0])
+
+
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
@@ -694,7 +748,6 @@ def run_combat(player: Player, defender: Defender, weapon: Weapon,
         player, defender, weapon.weapon_damage,
         weapon.deadeye_damage_bonus, weapon.expose_crit_bonus, weapon.damage_bonus_pct,
         weapon.puncture_chance, weapon.penetrate_bonus_pct)
-    ammo_outcomes = build_ammo_outcomes(player, weapon.rate_of_fire_min, weapon.rate_of_fire_max)
     hit_probability_value = compute_hit_probability(player, defender, weapon.weapon_accuracy)
     expected_damage = sum(o.damage * o.probability for o in damage_outcomes)
 
@@ -704,6 +757,20 @@ def run_combat(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError(f"{weapon.name}: this weapon deals no damage, so the fight never ends.")
 
     bleed_probability = (weapon.bleed_proc_chance or 0) / 100
+
+    if is_melee(weapon):
+        # No ammo, no reload, no fallback: the weapon attacks every turn until the defender is down.
+        return CombatResult(
+            expected_turns_to_kill=solve_unlimited_ammo(
+                damage_outcomes, defender.life, hit_probability_value, bleed_probability),
+            kill_probability=1.0,
+            ammo_depletion_percent=0.0 if compute_depletion else None,
+            hit_probability=hit_probability_value,
+            expected_damage_per_hit=expected_damage,
+            direct_damage_per_attack=expected_damage * hit_probability_value,
+        )
+
+    ammo_outcomes = build_ammo_outcomes(player, weapon.rate_of_fire_min, weapon.rate_of_fire_max)
 
     # Run with the fallback swap at the depleted rank: every fight kills.
     fallback_column = solve_fallback_column(player, defender, damage_outcomes, fallback)

@@ -4,6 +4,14 @@ All notable user-facing changes to the Torn Weapon Calculator are documented her
 
 ## Unreleased
 
+### Melee weapons
+- Added a **Type** column to the Weapons table (Firearm or Melee; new rows default to Firearm). Melee weapons use exactly the same damage rules as firearms: damage, accuracy, Bleed, Deadeye, Expose, Damage bonus %, Puncture % and Penetrate % all apply, as do your Attacker stats and the Defender's armor.
+- A melee weapon attacks once every turn and has unlimited ammo, so it has no RoF min, RoF max, Clip size, reloads or fallback weapon. Those cells are ignored on melee rows, and only Damage and Accuracy are required.
+- Melee fights are solved with a dedicated exact calculation (no ammo state), which matches the firearm solver to about 1e-7 when a firearm's ammo cannot run out, and runs in well under a second.
+- **Ammo depleted %** shows 0 for melee. The results table has a new **Type** column.
+- The Base weapon dropdown only fills firing details on firearm rows. Switching a row from Melee back to Firearm applies its Base weapon again.
+- Settings files saved before this change load as firearms.
+
 ### Benchmark weapon and body-part view
 - Added a fixed **benchmark** weapon (base ArmaLite M-15A4, 70.5 damage, 59.5 accuracy, no bonuses, with the ArmaLite's rate of fire 3-5 and clip size 15). It is calculated against the same defender and settings as your weapons and shown as a blue row and a dashed line on the chart.
 - **Score** is now 100 x benchmark TTK / the weapon's TTK, so the benchmark is 100 and higher is faster. The **Score against the benchmark weapon** checkbox (on by default) can switch back to scoring relative to the best weapon in the run.
