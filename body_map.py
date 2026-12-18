@@ -1,40 +1,61 @@
-"""Body-part map for the per-hit damage breakdown.
+"""Body-part diagram for the per-hit damage breakdown.
 
-Draws a simple human figure with one shape per body part from torn_model.body_part_breakdown().
-Each shape is shaded by that part's share of the weapon's expected damage per hit, and labelled with
-the chance a landed hit strikes it and the average damage when it does.
+Draws an outline figure with one card per body part, joined to the body by dashed leader lines. Each card
+shows the chance a landed hit strikes that part, the average damage when it does, and a bar for that part's
+share of the weapon's damage per hit. The same colour scale shades the body, the dot and the bar, so darker
+and redder always means a bigger share of damage.
 
-Kept free of Streamlit so it can be tested on its own.
+Left and right limbs are combined into one card (arm, hand, leg, foot): they always have identical stats.
+Built from torn_model.body_part_breakdown(). Pure Python, no Streamlit needed.
 """
 
 from __future__ import annotations
 
-import altair as alt
+from html import escape
+
 import pandas as pd
 
-# part: (x1, y1, x2, y2, corner radius, label position)
-# Coordinates are in a 400 x 390 drawing space (y grows downward). Label position is "inside" (text
-# drawn on the shape) or "left" / "right" (text drawn beside the body with a leader line).
-SHAPES = {
-    "head":       (172, 6, 228, 62, 28, "inside"),
-    "throat":     (190, 65, 210, 83, 5, "left"),
-    "chest":      (150, 88, 250, 150, 10, "inside"),
-    "heart":      (213, 106, 239, 132, 13, "right"),
-    "stomach":    (154, 153, 246, 200, 8, "inside"),
-    "groin":      (166, 202, 234, 240, 8, "inside"),
-    "left arm":   (112, 90, 146, 195, 12, "left"),
-    "right arm":  (254, 90, 288, 195, 12, "right"),
-    "left hand":  (108, 199, 148, 236, 12, "left"),
-    "right hand": (252, 199, 292, 236, 12, "right"),
-    "left leg":   (147, 244, 198, 340, 12, "inside"),
-    "right leg":  (202, 244, 253, 340, 12, "inside"),
-    "left foot":  (142, 344, 197, 382, 12, "inside"),
-    "right foot": (203, 344, 258, 382, 12, "inside"),
-}
+# Display order of cards: (card name, side, dot x, dot y). Cards are stacked top to bottom on each side,
+# ordered so the dashed leader lines do not cross.
+CARDS = [
+    ("Head",    "left",  340, 56),
+    ("Chest",   "left",  312, 168),
+    ("Stomach", "left",  314, 248),
+    ("Groin",   "left",  322, 300),
+    ("Leg",     "left",  316, 392),
+    ("Throat",  "right", 340, 104),
+    ("Heart",   "right", 362, 160),
+    ("Arm",     "right", 415, 196),
+    ("Hand",    "right", 415, 282),
+    ("Foot",    "right", 369, 463),
+]
 
-WIDTH, HEIGHT = 520, 507          # pixels; 1.3 px per drawing unit in both directions
-X_DOMAIN, Y_DOMAIN = [0, 400], [390, 0]
+CARD_W, CARD_H, CARD_GAP = 210, 88, 12
+VIEW_W, VIEW_H = 680, 5 * CARD_H + 4 * CARD_GAP
+
+# Body outline shapes: (card name, svg element). Drawn back to front. Parts with a left and a right
+# side list both; they share the card's colour.
+_SHAPES = [
+    ("Leg",     '<rect x="296" y="324" width="40" height="120" rx="16"/>'),
+    ("Leg",     '<rect x="344" y="324" width="40" height="120" rx="16"/>'),
+    ("Foot",    '<rect x="284" y="448" width="54" height="30" rx="13"/>'),
+    ("Foot",    '<rect x="342" y="448" width="54" height="30" rx="13"/>'),
+    ("Arm",     '<rect x="250" y="126" width="30" height="136" rx="14"/>'),
+    ("Arm",     '<rect x="400" y="126" width="30" height="136" rx="14"/>'),
+    ("Hand",    '<ellipse cx="265" cy="283" rx="17" ry="19"/>'),
+    ("Hand",    '<ellipse cx="415" cy="283" rx="17" ry="19"/>'),
+    ("Groin",   '<rect x="298" y="282" width="84" height="38" rx="12"/>'),
+    ("Stomach", '<rect x="290" y="216" width="100" height="62" rx="12"/>'),
+    ("Chest",   '<rect x="286" y="122" width="108" height="90" rx="18"/>'),
+    ("Throat",  '<rect x="328" y="92" width="24" height="26" rx="8"/>'),
+    ("Head",    '<circle cx="340" cy="56" r="34"/>'),
+    ("Heart",   '<circle cx="362" cy="160" r="12"/>'),
+]
+
 HEAT_STOPS = ["#eef1f5", "#f7dc8e", "#f0963c", "#c4321f"]   # least to most share of damage
+OUTLINE = "#c9962f"
+PANEL = "#171a24"          # diagram background
+TEXT = "#eceef3"
 
 
 def heat_color(fraction: float) -> str:
@@ -48,107 +69,90 @@ def heat_color(fraction: float) -> str:
     return "#" + "".join(f"{c:02x}" for c in channels)
 
 
-def breakdown_frame(breakdown) -> pd.DataFrame:
-    """One row per body part, with display values and the drawing geometry."""
-    rows = []
+def grouped_breakdown(breakdown) -> pd.DataFrame:
+    """One row per card: left and right limbs are merged.
+
+    Hit chance and share add up across the pair; average damage is the chance-weighted average (the two
+    sides are identical in practice)."""
+    groups: dict[str, dict] = {}
     for part in breakdown:
-        x1, y1, x2, y2, radius, label_side = SHAPES[part.part]
+        name = part.part.replace("left ", "").replace("right ", "").title()
+        group = groups.setdefault(name, {"hit": 0.0, "weighted": 0.0, "share": 0.0, "lo": None, "hi": None})
+        group["hit"] += part.hit_probability
+        group["weighted"] += part.hit_probability * part.expected_damage
+        group["share"] += part.damage_share
+        group["lo"] = part.damage_min if group["lo"] is None else min(group["lo"], part.damage_min)
+        group["hi"] = part.damage_max if group["hi"] is None else max(group["hi"], part.damage_max)
+    rows = []
+    for name, group in groups.items():
         rows.append({
-            "key": part.part,
-            "Body part": part.part.title(),
-            "Hit chance": part.hit_probability,
-            "Avg damage": part.expected_damage,
-            "Share": part.damage_share,
-            "Min damage": part.damage_min,
-            "Max damage": part.damage_max,
-            "x1": x1, "y1": y1, "x2": x2, "y2": y2, "radius": radius, "label_side": label_side,
-            "cx": (x1 + x2) / 2, "cy": (y1 + y2) / 2,
+            "Body part": name,
+            "Hit chance": group["hit"],
+            "Avg damage": group["weighted"] / group["hit"] if group["hit"] > 0 else 0.0,
+            "Share": group["share"],
+            "Min damage": group["lo"],
+            "Max damage": group["hi"],
         })
-    frame = pd.DataFrame(rows)
-    frame["Hit text"] = frame["Hit chance"].map(lambda p: f"{p * 100:.1f}% hit")
-    frame["Dmg text"] = frame["Avg damage"].map(lambda d: f"{d:,.0f} dmg")
-    frame["Share text"] = frame["Share"].map(lambda s: f"{s * 100:.1f}% of dmg")
-    return frame
+    return pd.DataFrame(rows)
 
 
-def body_map_chart(breakdown) -> alt.Chart:
-    """Altair chart of the body, shaded by share of damage. `breakdown` is a list of BodyPartDamage."""
-    df = breakdown_frame(breakdown)
-    top = max(float(df["Share"].max()), 1e-9)
-    # Dark text on pale shapes, white text on the strongest ones.
-    df["text_color"] = ["#ffffff" if share >= 0.6 * top else "#1f2328" for share in df["Share"]]
-    df["fill"] = [heat_color(share / top) for share in df["Share"]]
+def body_diagram_svg(breakdown) -> str:
+    """The whole diagram as one SVG string, on its own dark panel so it looks the same in any app theme.
 
-    x_scale = alt.Scale(domain=X_DOMAIN, nice=False)
-    y_scale = alt.Scale(domain=Y_DOMAIN, nice=False)
-    no_axis = alt.Axis(title=None, labels=False, ticks=False, domain=False, grid=False)
-    tooltip = [
-        alt.Tooltip("Body part:N"),
-        alt.Tooltip("Hit chance:Q", format=".2%", title="Chance a hit lands here"),
-        alt.Tooltip("Avg damage:Q", format=",.1f", title="Average damage when hit"),
-        alt.Tooltip("Share:Q", format=".1%", title="Share of damage per hit"),
-        alt.Tooltip("Min damage:Q", format=","),
-        alt.Tooltip("Max damage:Q", format=","),
-    ]
+    Show it with st.image(svg), which draws SVG strings. (st.html strips SVG.)"""
+    frame = grouped_breakdown(breakdown).set_index("Body part")
+    top = max(float(frame["Share"].max()), 1e-9)
+    colour = {name: heat_color(row["Share"] / top) for name, row in frame.iterrows()}
+    tip = {
+        name: (f"{name}: {row['Hit chance'] * 100:.1f}% of hits, {row['Avg damage']:,.0f} average damage "
+               f"(range {row['Min damage']:,}-{row['Max damage']:,}), {row['Share'] * 100:.1f}% of damage per hit")
+        for name, row in frame.iterrows()
+    }
 
-    def encode_xy(chart, x, y):
-        return chart.encode(x=alt.X(x, scale=x_scale, axis=no_axis), y=alt.Y(y, scale=y_scale, axis=no_axis))
+    parts = [
+        f'<svg viewBox="-3 -3 {VIEW_W + 6} {VIEW_H + 6}" width="100%" style="max-width:{VIEW_W}px;display:block;margin:0 auto;'
+        f'font-family:Helvetica,Arial,sans-serif" role="img" aria-label="Damage by body part">',
+        f'<rect x="-3" y="-3" width="{VIEW_W + 6}" height="{VIEW_H + 6}" rx="14" fill="{PANEL}"/>']
 
-    # Leader lines for parts labelled beside the body (drawn first, shapes sit on top of them).
-    outside = df[df["label_side"] != "inside"].copy()
-    outside["label_x"] = outside["label_side"].map({"left": 90, "right": 310})
-    outside["edge_x"] = outside.apply(lambda r: r["x1"] if r["label_side"] == "left" else r["x2"], axis=1)
-    outside["label_x_line"] = outside["label_side"].map({"left": 94, "right": 306})
-    # Throat and heart sit on the centre line, so their labels go on the near side of the body.
-    outside.loc[outside["key"] == "throat", ["label_x", "label_x_line"]] = [150, 156]
-    outside.loc[outside["key"] == "heart", ["label_x", "label_x_line"]] = [310, 306]
-    outside.loc[outside["key"] == "heart", "y_label"] = 78
-    outside["y_label"] = outside["y_label"].fillna(outside["cy"])
-    leader = (alt.Chart(outside).mark_rule(color="#8b949e", strokeWidth=1)
-              .encode(x=alt.X("edge_x:Q", scale=x_scale, axis=no_axis),
-                      x2="label_x_line:Q",
-                      y=alt.Y("cy:Q", scale=y_scale, axis=no_axis),
-                      y2="y_label:Q"))
+    # Body: outline with a soft fill in the part's heat colour.
+    parts.append(f'<g stroke="{OUTLINE}" stroke-width="2" stroke-linejoin="round">')
+    for name, shape in _SHAPES:
+        tag = shape[1:].split(" ")[0]
+        parts.append(shape[:-2] + f' fill="{colour[name]}" fill-opacity="0.55"><title>{escape(tip[name])}</title></{tag}>')
+    parts.append("</g>")
 
-    # mark_rect has one corner radius per layer, so shapes are grouped by radius (smallest first).
-    rounded = []
-    for radius in sorted(df["radius"].unique()):
-        subset = df[df["radius"] == radius]
-        rounded.append(
-            encode_xy(alt.Chart(subset).mark_rect(cornerRadius=float(radius), stroke="#57606a", strokeWidth=1),
-                      "x1:Q", "y1:Q").encode(
-                x2="x2:Q", y2="y2:Q",
-                color=alt.Color("fill:N", scale=None),
-                tooltip=tooltip))
+    # Leader lines and dots.
+    slot = {"left": 0, "right": 0}
+    layout = []
+    for name, side, dot_x, dot_y in CARDS:
+        row = slot[side]
+        slot[side] += 1
+        card_x = 0 if side == "left" else VIEW_W - CARD_W
+        card_y = row * (CARD_H + CARD_GAP)
+        layout.append((name, side, dot_x, dot_y, card_x, card_y))
+        edge_x = card_x + CARD_W if side == "left" else card_x
+        parts.append(f'<line x1="{edge_x}" y1="{card_y + CARD_H / 2}" x2="{dot_x}" y2="{dot_y}" '
+                     f'stroke="{OUTLINE}" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.8"/>')
+    for name, _side, dot_x, dot_y, _cx, _cy in layout:
+        parts.append(f'<circle cx="{dot_x}" cy="{dot_y}" r="6" fill="{colour[name]}" stroke="{OUTLINE}" '
+                     f'stroke-width="2"><title>{escape(tip[name])}</title></circle>')
 
-    def text_layer(data, y_field, field, size, bold=False, on_shape=True, align="center", x_field="cx"):
-        mark = alt.Chart(data).mark_text(
-            fontSize=size, fontWeight="bold" if bold else "normal", align=align, baseline="middle")
-        enc = encode_xy(mark, f"{x_field}:Q", f"{y_field}:Q").encode(text=f"{field}:N", tooltip=tooltip)
-        # Text on a shape picks dark or white for contrast; text beside the body keeps the theme's colour.
-        return enc.encode(color=alt.Color("text_color:N", scale=None)) if on_shape else enc
+    # Cards.
+    for name, _side, _dx, _dy, card_x, card_y in layout:
+        row = frame.loc[name]
+        bar_w = CARD_W - 32
+        fill_w = max(2.0, bar_w * row["Share"] / top)
+        parts.append(
+            f'<g transform="translate({card_x},{card_y})"><title>{escape(tip[name])}</title>'
+            f'<rect width="{CARD_W}" height="{CARD_H}" rx="12" fill="#202432" '
+            f'stroke="{OUTLINE}" stroke-opacity="0.55" stroke-width="1.5"/>'
+            f'<text x="16" y="26" font-size="17" font-weight="700" fill="{TEXT}">{escape(name)}</text>'
+            f'<text x="16" y="47" font-size="13.5" fill="{TEXT}" fill-opacity="0.8">'
+            f'Hit {row["Hit chance"] * 100:.1f}% · {row["Avg damage"]:,.0f} dmg</text>'
+            f'<rect x="16" y="56" width="{bar_w}" height="7" rx="3.5" fill="#3a3f50"/>'
+            f'<rect x="16" y="56" width="{fill_w:.1f}" height="7" rx="3.5" fill="{colour[name]}"/>'
+            f'<text x="16" y="79" font-size="12" fill="{TEXT}" fill-opacity="0.65">'
+            f'{row["Share"] * 100:.1f}% of damage</text></g>')
 
-    inside = df[df["label_side"] == "inside"].copy()
-    inside.loc[inside["key"] == "chest", "cx"] = 180   # keep the chest text clear of the heart
-    inside["y_name"] = inside["cy"] - 11
-    inside["y_hit"] = inside["cy"]
-    inside["y_dmg"] = inside["cy"] + 11
-    layers = rounded + [
-        leader,
-        text_layer(inside, "y_name", "Body part", 12, bold=True),
-        text_layer(inside, "y_hit", "Hit text", 11),
-        text_layer(inside, "y_dmg", "Dmg text", 11),
-    ]
-    for side, align in (("left", "right"), ("right", "left")):
-        label_rows = outside[outside["label_side"] == side].copy()
-        if label_rows.empty:
-            continue
-        label_rows["y_name"] = label_rows["y_label"] - 11
-        label_rows["y_hit"] = label_rows["y_label"]
-        label_rows["y_dmg"] = label_rows["y_label"] + 11
-        layers += [
-            text_layer(label_rows, "y_name", "Body part", 12, bold=True, on_shape=False, align=align, x_field="label_x"),
-            text_layer(label_rows, "y_hit", "Hit text", 11, on_shape=False, align=align, x_field="label_x"),
-            text_layer(label_rows, "y_dmg", "Dmg text", 11, on_shape=False, align=align, x_field="label_x"),
-        ]
-    return alt.layer(*layers).properties(width=WIDTH, height=HEIGHT).configure_view(stroke=None)
+    parts.append("</svg>")
+    return "".join(parts)

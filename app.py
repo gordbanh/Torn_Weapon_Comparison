@@ -695,32 +695,29 @@ if saved and saved["rows"]:
             st.caption(
                 "For a hit that lands: the chance it strikes each body part, the average damage when it does, "
                 "and how much of the weapon's total damage per hit comes from that part. Darker means a bigger "
-                "share of damage. Bleed is not included. Hover a part for details.")
-            # Map on top at its full drawn size (it is unreadable if squeezed beside the table).
-            _, map_column, _ = st.columns([1, 6, 1])
-            with map_column:
-                st.altair_chart(body_map.body_map_chart(breakdown), width="content")
-            if True:
-                part_table = body_map.breakdown_frame(breakdown).sort_values("Share", ascending=False)
-                st.dataframe(
-                    pd.DataFrame({
-                        "Body part": part_table["Body part"],
-                        "Hit chance": part_table["Hit chance"] * 100,
-                        "Avg damage when hit": part_table["Avg damage"],
-                        "Share of damage": part_table["Share"] * 100,
-                    }),
-                    hide_index=True, width="stretch", height=35 * (len(part_table) + 1) + 3,
-                    column_config={
-                        "Hit chance": st.column_config.NumberColumn(
-                            format="%.1f%%", help="Chance that a hit which lands strikes this body part."),
-                        "Avg damage when hit": st.column_config.NumberColumn(
-                            format="%,.0f", help="Average damage of a hit on this part (armor and bonuses included)."),
-                        "Share of damage": st.column_config.ProgressColumn(
-                            format="%.1f%%", min_value=0, max_value=100,
-                            help="Hit chance x average damage, as a share of the weapon's average damage per hit."),
-                    })
-                st.caption(f"Average damage per hit: **{sum(p.hit_probability * p.expected_damage for p in breakdown):,.1f}**. "
-                           f"Chance to hit at all with this weapon: **{hit_chance * 100:.1f}%**.")
+                "share of damage. Bleed is not included.")
+            st.image(body_map.body_diagram_svg(breakdown), width=680)
+            part_table = body_map.grouped_breakdown(breakdown).sort_values("Share", ascending=False)
+            st.dataframe(
+                pd.DataFrame({
+                    "Body part": part_table["Body part"],
+                    "Hit chance": part_table["Hit chance"] * 100,
+                    "Avg damage when hit": part_table["Avg damage"],
+                    "Share of damage": part_table["Share"] * 100,
+                }),
+                hide_index=True, width="stretch", height=35 * (len(part_table) + 1) + 3,
+                column_config={
+                    "Hit chance": st.column_config.NumberColumn(
+                        format="%.1f%%", help="Chance that a hit which lands strikes this body part."),
+                    "Avg damage when hit": st.column_config.NumberColumn(
+                        format="%,.0f", help="Average damage of a hit on this part (armor and bonuses included)."),
+                    "Share of damage": st.column_config.ProgressColumn(
+                        format="%.1f%%", min_value=0, max_value=100,
+                        help="Hit chance x average damage, as a share of the weapon's average damage per hit."),
+                })
+            st.caption(f"Average damage per hit: **{sum(p.hit_probability * p.expected_damage for p in breakdown):,.1f}**. "
+                       f"Chance to hit at all with this weapon: **{hit_chance * 100:.1f}%**. "
+                       "Left and right arms, hands, legs and feet are combined.")
             st.markdown("**Damage values**")
             st.caption("Damage of a single hit that lands, and how likely each value is.")
             st.dataframe(

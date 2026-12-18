@@ -14,7 +14,7 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
   prints the default comparison table.
 - `weapon_presets.py` - default rate of fire and clip size for 82 Torn weapons, used by the Base weapon
   dropdown. Edit or add rows here to change the presets.
-- `body_map.py` - draws the body-part map used in the Per-hit damage breakdown (Altair, no Streamlit needed).
+- `body_map.py` - draws the body-part diagram used in the Per-hit damage breakdown (an SVG string, no Streamlit needed).
 - `app.py` - the Streamlit UI. Attacker and Defender inputs are generated from the `*_FIELDS` lists at the top; weapon comparison is the primary page workflow.
 
 ## Changing things
@@ -44,7 +44,7 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
   and clip size (15) are read from `weapon_presets.py`. It is calculated with the same fight settings as your
   weapons, scores 100, and appears as a blue row. The "Score against the benchmark weapon" checkbox turns it off,
   and Score then falls back to 100 for the best weapon in the run.
-- Body-part view: the Per-hit damage breakdown shows a body map and table from `body_part_breakdown()` in
+- Body-part view: the Per-hit damage breakdown shows a body diagram (a card per body part joined to the figure by dashed lines) and a table from `body_part_breakdown()` in
   `torn_model.py`. It reuses the same damage cases as the TTK calculation, so the hit chances sum to 100% and the
   damage shares sum to 100%. Bleed is not included.
 
