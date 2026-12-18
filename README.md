@@ -35,6 +35,9 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
   hit on that part lands on armor (otherwise no armor applies).
   Edits last for the browser session; use Download settings to keep them, or edit `DEFAULT_ARMOR_SETS`
   in `torn_model.py` to change the built-in presets for everyone.
+- Melee weapons: set a row's Type to Melee. It uses the same damage and bonus rules as a firearm but attacks once per
+  turn with unlimited ammo, so RoF min, RoF max, Clip size, reloads and the fallback weapon do not apply (those cells are
+  ignored). The calculation is `solve_unlimited_ammo()` in `torn_model.py`; `Weapon.weapon_type` is "Firearm" or "Melee".
 - Base weapon: pick a weapon in the Weapons table to fill in RoF min, RoF max and Clip size. Those fields are hidden by default and can be shown with the advanced firing details toggle; they remain editable. Damage and accuracy are not filled in.
 - Large stats (strength, speed, defense, dexterity, life) are text boxes that accept and show commas.
 - Default stat values live in the dataclasses. The Weapons table starts empty so you can add only the weapons you want to compare. Historical model presets remain defined in `torn_model.py` but are not automatically loaded into the editor.

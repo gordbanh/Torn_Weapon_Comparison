@@ -59,13 +59,14 @@ FALLBACK_FIELDS = [
     ("clip_size", "Clip size", None, 1, None, 1, "int"),
 ]
 
-TEXT_WEAPON_COLUMNS = ["name", "base_weapon"]
+TEXT_WEAPON_COLUMNS = ["name", "weapon_type", "base_weapon"]
 NUMERIC_WEAPON_COLUMNS = ["weapon_damage", "weapon_accuracy", "rate_of_fire_min",
                           "rate_of_fire_max", "clip_size", "bleed_proc_chance",
                           "deadeye_damage_bonus", "expose_crit_bonus", "damage_bonus_pct", "puncture_chance",
                           "penetrate_bonus_pct"]
 WEAPON_COLUMNS = TEXT_WEAPON_COLUMNS + NUMERIC_WEAPON_COLUMNS
 REQUIRED_WEAPON_COLUMNS = NUMERIC_WEAPON_COLUMNS[:5]
+MELEE_REQUIRED_COLUMNS = NUMERIC_WEAPON_COLUMNS[:2]          # melee has no rate of fire or clip
 INT_WEAPON_COLUMNS = ["rate_of_fire_min", "rate_of_fire_max", "clip_size"]
 
 
@@ -139,6 +140,8 @@ def clean_weapons_df(df: pd.DataFrame) -> pd.DataFrame:
     for column in NUMERIC_WEAPON_COLUMNS:
         df[column] = pd.to_numeric(df[column], errors="coerce")
     df["name"] = df["name"].astype(object)
+    # Older settings files have no Type column; anything unrecognised is treated as a firearm.
+    df["weapon_type"] = df["weapon_type"].where(df["weapon_type"].isin(tm.WEAPON_TYPES), tm.FIREARM).astype(object)
     df["base_weapon"] = df["base_weapon"].where(df["base_weapon"].isin(WEAPON_PRESETS.keys()), None).astype(object)
     return df
 
@@ -160,6 +163,9 @@ def apply_weapon_presets(edited: pd.DataFrame, base: pd.DataFrame):
     changed = False
 
     for position in range(len(df)):
+        # Melee weapons have no rate of fire or clip, so there is nothing to fill in.
+        if df.at[position, "weapon_type"] == tm.MELEE:
+            continue
         preset = df.at[position, "base_weapon"]
         if not isinstance(preset, str) or preset not in WEAPON_PRESETS:
             continue
@@ -169,7 +175,9 @@ def apply_weapon_presets(edited: pd.DataFrame, base: pd.DataFrame):
             if position < len(previous_df)
             else None
         )
-        if isinstance(previous, str) and previous == preset:
+        # A row switched from Melee back to Firearm with a preset still chosen gets it applied again.
+        was_melee = position < len(previous_df) and previous_df.at[position, "weapon_type"] == tm.MELEE
+        if isinstance(previous, str) and previous == preset and not was_melee:
             continue
 
         rof_min, rof_max, clip_size, _ammo = WEAPON_PRESETS[preset]
@@ -198,10 +206,12 @@ def parse_weapons(df: pd.DataFrame):
     """Turn the editor table into Weapon objects. Returns (weapons, errors)."""
     weapons, errors, seen = [], [], {}
     for index, row in df.iterrows():
-        if row.isna().all():
+        if row.drop(labels=["weapon_type"]).isna().all():      # an untouched new row only has a Type
             continue
         label = row["name"] if isinstance(row["name"], str) and row["name"].strip() else f"Row {index + 1}"
-        missing = [c for c in REQUIRED_WEAPON_COLUMNS if pd.isna(row[c])]
+        weapon_type = row["weapon_type"] if row["weapon_type"] in tm.WEAPON_TYPES else tm.FIREARM
+        melee = weapon_type == tm.MELEE
+        missing = [c for c in (MELEE_REQUIRED_COLUMNS if melee else REQUIRED_WEAPON_COLUMNS) if pd.isna(row[c])]
         if missing:
             errors.append(f"{label}: fill in {', '.join(missing)}.")
             continue
@@ -213,15 +223,19 @@ def parse_weapons(df: pd.DataFrame):
         def optional(column):
             return None if pd.isna(row[column]) else float(row[column])
 
-        base_weapon = row["base_weapon"] if isinstance(row["base_weapon"], str) else None
+        base_weapon = row["base_weapon"] if isinstance(row["base_weapon"], str) and not melee else None
+        # Melee ignores rate of fire and clip; keep the defaults so identical melee rows share a cached result.
+        firing = {} if melee else dict(
+            rate_of_fire_min=int(row["rate_of_fire_min"]),
+            rate_of_fire_max=int(row["rate_of_fire_max"]),
+            clip_size=int(row["clip_size"]))
         weapons.append(tm.Weapon(
             name=name,
+            weapon_type=weapon_type,
             base_weapon=base_weapon,
             weapon_damage=float(row["weapon_damage"]),
             weapon_accuracy=float(row["weapon_accuracy"]),
-            rate_of_fire_min=int(row["rate_of_fire_min"]),
-            rate_of_fire_max=int(row["rate_of_fire_max"]),
-            clip_size=int(row["clip_size"]),
+            **firing,
             bleed_proc_chance=optional("bleed_proc_chance"),
             deadeye_damage_bonus=optional("deadeye_damage_bonus"),
             expose_crit_bonus=optional("expose_crit_bonus"),
@@ -450,13 +464,16 @@ if not armor_sets:
     st.warning("No valid armor sets, so the built-in ones are being used.")
 
 st.subheader("Weapons")
-st.caption("Add one row for each weapon you want to compare. Choose a Base weapon to populate its rate of fire and clip size. Damage and accuracy are entered manually; leave optional bonuses blank when they do not apply.")
+st.caption("Add one row for each weapon you want to compare. Set the Type to Firearm or Melee: both use the same damage "
+           "and bonus rules, but a melee weapon attacks once per turn with unlimited ammo, so it has no rate of fire, "
+           "clip size or reload. For a firearm, choose a Base weapon to populate its rate of fire and clip size. Damage and "
+           "accuracy are entered manually; leave optional bonuses blank when they do not apply.")
 show_advanced_weapon_columns = st.toggle(
     "Show advanced firing details (RoF min, RoF max, Clip size)",
     value=False,
-    help="These columns are hidden by default to keep the weapon editor compact.")
+    help="Firearms only; melee rows ignore these. Hidden by default to keep the weapon editor compact.")
 visible_weapon_columns = [
-    "name", "base_weapon", "weapon_damage", "weapon_accuracy",
+    "name", "weapon_type", "base_weapon", "weapon_damage", "weapon_accuracy",
     "bleed_proc_chance", "deadeye_damage_bonus", "expose_crit_bonus",
     "damage_bonus_pct", "puncture_chance", "penetrate_bonus_pct",
 ]
@@ -473,9 +490,12 @@ weapons_df = st.data_editor(
     column_order=visible_weapon_columns,
     column_config={
         "name": st.column_config.TextColumn("Weapon", help="Any label you like."),
+        "weapon_type": st.column_config.SelectboxColumn(
+            "Type", options=list(tm.WEAPON_TYPES), default=tm.FIREARM, required=False,
+            help="Firearm uses rate of fire, clip size and reloads. Melee attacks once per turn with unlimited ammo."),
         "base_weapon": st.column_config.SelectboxColumn(
             "Base weapon", options=list(WEAPON_PRESETS), required=False,
-            help="Choose a weapon to fill in RoF min, RoF max and Clip size. Enable advanced firing details to view or override them."),
+            help="Firearms only: fills in RoF min, RoF max and Clip size. Enable advanced firing details to view or override them."),
         "weapon_damage": st.column_config.NumberColumn("Damage", min_value=0.1, format="%.2f"),
         "weapon_accuracy": st.column_config.NumberColumn("Accuracy", min_value=0.0, format="%.2f"),
         "rate_of_fire_min": st.column_config.NumberColumn("RoF min", min_value=1, step=1, format="%,d"),
@@ -509,7 +529,7 @@ options_left, options_right = st.columns(2)
 with options_left:
     want_depletion = st.checkbox(
         "Also compute ammo depletion %", value=False,
-        help="Chance the weapon runs dry before the kill. Turning this off roughly halves the run time.")
+        help="Chance a firearm runs dry before the kill (always 0 for melee). Turning this off roughly halves the run time.")
     want_benchmark = st.checkbox(
         "Score against the benchmark weapon", value=True,
         help="Adds a fixed reference weapon to the run: a base ArmaLite M-15A4 with no bonuses "
@@ -534,7 +554,7 @@ if run_clicked:
     if not weapons:
         st.warning("Add at least one complete weapon row.")
     else:
-        # task_names maps each task to every (name, is_benchmark) that uses it, so two identical
+        # task_names maps each task to every (name, is_benchmark, type) that uses it, so two identical
         # weapons (or a weapon identical to the benchmark) share one calculation but keep their own rows.
         tasks, task_names, problems = {}, {}, []
         to_run = [(weapon, False) for weapon in weapons]
@@ -549,7 +569,7 @@ if run_clicked:
             args = (asdict(player), asdict(defender), weapon.key(), fallback.key(), want_depletion)
             key = json.dumps(args, sort_keys=True)
             tasks[key] = args
-            task_names.setdefault(key, []).append((weapon.name, is_benchmark))
+            task_names.setdefault(key, []).append((weapon.name, is_benchmark, weapon.weapon_type))
         for message in problems:
             st.error(message)
 
@@ -561,12 +581,13 @@ if run_clicked:
 
             rows, benchmark_row = [], None
             for key, result in raw.items():
-                for name, is_benchmark in task_names[key]:
+                for name, is_benchmark, weapon_type in task_names[key]:
                     if "error" in result:
                         st.error(f"{name}: {result['error']}")
                         continue
                     row = {
                         "Weapon": name,
+                        "Type": weapon_type,
                         "Expected TTK": result["expected_turns_to_kill"],
                         "Hit chance %": result["hit_probability"] * 100,
                         "Avg damage per hit": result["expected_damage_per_hit"],
@@ -638,7 +659,7 @@ if saved and saved["rows"]:
             "Direct damage per attack": st.column_config.NumberColumn(
                 format="%,.1f", help="Hit chance x average damage per hit. Ignores Bleed damage."),
             "Ammo depleted %": st.column_config.NumberColumn(
-                format="%.2f", help="Chance the weapon runs out of ammo before the kill."),
+                format="%.2f", help="Chance a firearm runs out of ammo before the kill. Always 0 for melee."),
         })
     if benchmark_row:
         st.caption("Blue row: the fixed benchmark (base ArmaLite M-15A4, 70.5 damage, 59.5 accuracy, no bonuses). "
@@ -664,13 +685,13 @@ if saved and saved["rows"]:
     with st.expander("How to read this"):
         st.markdown(
             "- **Expected TTK**: expected number of turns (attacks, reloads and Bleed ticks each use a turn) "
-            "to take the defender from full life to zero.\n"
+            "to take the defender from full life to zero. A melee weapon attacks once every turn and never reloads.\n"
             "- **Score**: 100 x benchmark TTK / this weapon's TTK. The benchmark is a fixed base ArmaLite M-15A4 "
             "(70.5 damage, 59.5 accuracy, no bonuses) fighting the same defender, so it scores 100 and a higher "
             "score means a faster kill. Scores stay comparable between runs with the same fight settings. "
             "With the benchmark switched off, the best weapon in the run scores 100 instead.\n"
-            "- **Ammo depleted %**: chance the main weapon runs dry first. After that the fallback weapon takes over, "
-            "and the TTK already includes that.\n"
+            "- **Ammo depleted %**: chance a firearm runs dry first. After that the fallback weapon takes over, "
+            "and the TTK already includes that. Melee weapons have unlimited ammo, so they show 0.\n"
             "- **Direct damage per attack** ignores Bleed, so it understates Bleed weapons.")
 
     with st.expander("Per-hit damage breakdown"):
