@@ -4,6 +4,16 @@ All notable user-facing changes to the Torn Weapon Calculator are documented her
 
 ## Unreleased
 
+### Weapon forms and bonus dictionary
+- Replaced the Weapons table with **one form per weapon**: choose a **Base weapon**, enter **Damage** and **Accuracy**, then choose **Bonus 1** and/or **Bonus 2** from dropdowns and enter each bonus's **%**. The old per-bonus columns (Bleed %, Deadeye %, Expose %, Damage bonus %, Puncture %, Penetrate %) are gone; each is now a dropdown choice.
+- The Bonus dropdowns list the bonuses the calculation uses today: **Bleed, Deadeye, Expose, Penetrate, Powerful, Puncture**. Powerful feeds the weapon Damage bonus % (it adds to your own Damage bonus %). Specialist is in the dictionary but not selectable yet, because its single-clip limit is not modelled.
+- The **weapon name fills in automatically** as Base weapon + Bonus name + Bonus % (for example `ArmaLite M-15A4 Deadeye 45% Bleed 30%`). Type to use your own name; clear it to go back to the automatic one. Melee forms use `Melee` in place of the base weapon.
+- Choosing a bonus shows **its full row from the weapon bonus dictionary** (effect, weapon types, type, description, full range, yellow, orange and red ranges) under the form, with the weapon-type abbreviations spelled out. The whole dictionary (all 52 bonuses, built from the Weapon_Bonus_Effects spreadsheet) can be browsed in the **Weapon bonus dictionary** expander below the forms.
+- Each form can be **copied** (handy for comparing the same weapon with different bonuses) or **removed**, and **Add weapon** adds a new one. Rate of fire, clip size and the Firearm/Melee type are in the form too (firing details are in a collapsed section and filled from the Base weapon).
+- Inline checks: a bonus chosen without a %, the same bonus twice, a chance above 100%, and a % outside the usual range for that bonus.
+- Settings files saved with the old table load into the new forms. A weapon with more than two bonuses keeps the first two (in the order Bleed, Deadeye, Expose, Powerful, Puncture, Penetrate) and the Settings panel lists what was dropped.
+- Bonuses not in the dropdowns yet are stored in `weapon_bonuses.py` with no calculation field, ready to switch on as they are implemented.
+
 ### Melee weapons
 - Added a **Type** column to the Weapons table (Firearm or Melee; new rows default to Firearm). Melee weapons use exactly the same damage rules as firearms: damage, accuracy, Bleed, Deadeye, Expose, Damage bonus %, Puncture % and Penetrate % all apply, as do your Attacker stats and the Defender's armor.
 - A melee weapon attacks once every turn and has unlimited ammo, so it has no RoF min, RoF max, Clip size, reloads or fallback weapon. Those cells are ignored on melee rows, and only Damage and Accuracy are required.
