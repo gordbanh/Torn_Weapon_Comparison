@@ -19,6 +19,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+import body_map
 import torn_model as tm
 from weapon_presets import WEAPON_PRESETS
 
@@ -509,13 +510,19 @@ with options_left:
     want_depletion = st.checkbox(
         "Also compute ammo depletion %", value=False,
         help="Chance the weapon runs dry before the kill. Turning this off roughly halves the run time.")
+    want_benchmark = st.checkbox(
+        "Score against the benchmark weapon", value=True,
+        help="Adds a fixed reference weapon to the run: a base ArmaLite M-15A4 with no bonuses "
+             "(70.5 damage, 59.5 accuracy, 3-5 rate of fire, 15 clip). Score is then 100 x benchmark TTK / "
+             "this weapon's TTK, so the benchmark scores 100 and anything above 100 beats it. "
+             "Turn off to score relative to the best weapon in the run instead.")
 with options_right:
     want_parallel = st.checkbox(
         "Use multiple CPU cores (experimental)", value=False,
         help="Runs weapons in parallel. Helps on a machine with several cores; no use on a 1-core host.")
 
 signature = json.dumps(
-    [asdict(player), asdict(defender), asdict(fallback), df_records(weapons_df), want_depletion],
+    [asdict(player), asdict(defender), asdict(fallback), df_records(weapons_df), want_depletion, want_benchmark],
     sort_keys=True, default=str)
 
 run_clicked = st.button("Calculate", type="primary")
@@ -527,8 +534,13 @@ if run_clicked:
     if not weapons:
         st.warning("Add at least one complete weapon row.")
     else:
+        # task_names maps each task to every (name, is_benchmark) that uses it, so two identical
+        # weapons (or a weapon identical to the benchmark) share one calculation but keep their own rows.
         tasks, task_names, problems = {}, {}, []
-        for weapon in weapons:
+        to_run = [(weapon, False) for weapon in weapons]
+        if want_benchmark:
+            to_run.append((tm.BENCHMARK_WEAPON, True))
+        for weapon, is_benchmark in to_run:
             try:
                 tm.validate(player, defender, weapon, fallback)
             except ValueError as error:
@@ -537,7 +549,7 @@ if run_clicked:
             args = (asdict(player), asdict(defender), weapon.key(), fallback.key(), want_depletion)
             key = json.dumps(args, sort_keys=True)
             tasks[key] = args
-            task_names[key] = weapon.name
+            task_names.setdefault(key, []).append((weapon.name, is_benchmark))
         for message in problems:
             st.error(message)
 
@@ -547,20 +559,28 @@ if run_clicked:
             raw = run_batch(tasks, want_parallel, progress)
             progress.empty()
 
-            rows = []
+            rows, benchmark_row = [], None
             for key, result in raw.items():
-                if "error" in result:
-                    st.error(f"{task_names[key]}: {result['error']}")
-                    continue
-                rows.append({
-                    "Weapon": task_names[key],
-                    "Expected TTK": result["expected_turns_to_kill"],
-                    "Hit chance %": result["hit_probability"] * 100,
-                    "Avg damage per hit": result["expected_damage_per_hit"],
-                    "Direct damage per attack": result["direct_damage_per_attack"],
-                    "Ammo depleted %": result["ammo_depletion_percent"],
-                })
-            st.session_state["results"] = {"rows": rows, "signature": signature, "armor": armor_choice}
+                for name, is_benchmark in task_names[key]:
+                    if "error" in result:
+                        st.error(f"{name}: {result['error']}")
+                        continue
+                    row = {
+                        "Weapon": name,
+                        "Expected TTK": result["expected_turns_to_kill"],
+                        "Hit chance %": result["hit_probability"] * 100,
+                        "Avg damage per hit": result["expected_damage_per_hit"],
+                        "Direct damage per attack": result["direct_damage_per_attack"],
+                        "Ammo depleted %": result["ammo_depletion_percent"],
+                    }
+                    if is_benchmark:
+                        benchmark_row = row
+                    else:
+                        rows.append(row)
+            if want_benchmark and benchmark_row is None:
+                st.warning("The benchmark could not be calculated, so scores are relative to the best weapon instead.")
+            st.session_state["results"] = {"rows": rows, "benchmark": benchmark_row,
+                                           "signature": signature, "armor": armor_choice}
 
 # ---------------------------------------------------------------------------
 # Results
@@ -572,25 +592,47 @@ if saved and saved["rows"]:
     if saved["signature"] != signature:
         st.warning("Inputs have changed since these results were calculated. Press Calculate to refresh.")
 
-    results_df = pd.DataFrame(saved["rows"]).sort_values("Expected TTK").reset_index(drop=True)
+    benchmark_row = saved.get("benchmark")
+    results_df = pd.DataFrame(saved["rows"])
     best = results_df["Expected TTK"].min()
-    results_df.insert(1, "Score", 100 * best / results_df["Expected TTK"])
+    top = results_df.loc[results_df["Expected TTK"].idxmin()]
+    # Score: 100 = the benchmark weapon (when on), otherwise 100 = the best weapon in this run.
+    reference_ttk = benchmark_row["Expected TTK"] if benchmark_row else best
+    results_df["Kind"] = "Weapon"
+    results_df.loc[results_df["Expected TTK"] == best, "Kind"] = "Best"
+    if benchmark_row:
+        results_df = pd.concat(
+            [results_df, pd.DataFrame([{**benchmark_row, "Kind": "Benchmark"}])], ignore_index=True)
+    results_df = results_df.sort_values("Expected TTK", kind="stable").reset_index(drop=True)
+    results_df.insert(1, "Score", 100 * reference_ttk / results_df["Expected TTK"])
     if results_df["Ammo depleted %"].isna().all():
         results_df = results_df.drop(columns="Ammo depleted %")
 
-    top = results_df.iloc[0]
-    st.success(f"Fastest kill: **{top['Weapon']}** at {top['Expected TTK']:.2f} expected turns.")
+    banner = f"Fastest kill: **{top['Weapon']}** at {top['Expected TTK']:.2f} expected turns."
+    if benchmark_row:
+        banner += (f" Score {100 * reference_ttk / top['Expected TTK']:.1f} against the benchmark "
+                   f"({reference_ttk:.2f} turns).")
+    st.success(banner)
     st.caption(f"Defender armor set: {saved.get('armor', 'n/a')}")
 
-    styled = results_df.style.highlight_min(
-        subset=["Expected TTK"], props="background-color: rgba(46, 160, 67, 0.35);")
+    def highlight_rows(row):
+        if row["Kind"] == "Benchmark":
+            return ["background-color: rgba(56, 139, 253, 0.22);"] * len(row)
+        if row["Kind"] == "Best":
+            return ["background-color: rgba(46, 160, 67, 0.35);" if column == "Expected TTK" else ""
+                    for column in row.index]
+        return [""] * len(row)
+
+    styled = results_df.style.apply(highlight_rows, axis=1)
+    score_help = ("100 x benchmark TTK / this TTK. The benchmark scores 100; above 100 is faster than it."
+                  if benchmark_row else "100 x best TTK / this TTK. The best weapon scores 100.")
     st.dataframe(
         styled, hide_index=True, width="stretch",
+        column_order=[c for c in results_df.columns if c != "Kind"],
         column_config={
             "Expected TTK": st.column_config.NumberColumn(
                 "Expected TTK", format="%.2f", help="Expected turns to kill (lower is better)."),
-            "Score": st.column_config.NumberColumn(
-                "Score", format="%.1f", help="100 x best TTK / this TTK. The best weapon scores 100."),
+            "Score": st.column_config.NumberColumn("Score", format="%.1f", help=score_help),
             "Hit chance %": st.column_config.NumberColumn(format="%.1f"),
             "Avg damage per hit": st.column_config.NumberColumn(format="%,.1f"),
             "Direct damage per attack": st.column_config.NumberColumn(
@@ -598,24 +640,35 @@ if saved and saved["rows"]:
             "Ammo depleted %": st.column_config.NumberColumn(
                 format="%.2f", help="Chance the weapon runs out of ammo before the kill."),
         })
+    if benchmark_row:
+        st.caption("Blue row: the fixed benchmark (base ArmaLite M-15A4, 70.5 damage, 59.5 accuracy, no bonuses). "
+                   "Green: your fastest weapon.")
 
-    chart_df = results_df.assign(Best=results_df["Expected TTK"] == best)
-    chart = (alt.Chart(chart_df)
-             .mark_bar()
-             .encode(
-                 y=alt.Y("Weapon:N", sort="x", title=None),
-                 x=alt.X("Expected TTK:Q", title="Expected turns to kill (lower is better)"),
-                 color=alt.condition("datum.Best", alt.value("#2ea043"), alt.value("#6e7681")),
-                 tooltip=["Weapon", alt.Tooltip("Expected TTK:Q", format=".2f"),
-                          alt.Tooltip("Score:Q", format=".1f")])
-             .properties(height=max(120, 42 * len(chart_df))))
-    st.altair_chart(chart, width="stretch")
+    kind_scale = alt.Scale(domain=["Best", "Benchmark", "Weapon"], range=["#2ea043", "#388bfd", "#6e7681"])
+    bars = (alt.Chart(results_df)
+            .mark_bar()
+            .encode(
+                y=alt.Y("Weapon:N", sort="x", title=None, axis=alt.Axis(labelLimit=260, labelOverlap=False)),
+                x=alt.X("Expected TTK:Q", title="Expected turns to kill (lower is better)"),
+                color=alt.Color("Kind:N", scale=kind_scale, legend=None),
+                tooltip=["Weapon", alt.Tooltip("Expected TTK:Q", format=".2f"),
+                         alt.Tooltip("Score:Q", format=".1f")]))
+    chart = bars
+    if benchmark_row:
+        rule = (alt.Chart(pd.DataFrame({"TTK": [reference_ttk]}))
+                .mark_rule(color="#388bfd", strokeDash=[5, 4], strokeWidth=2)
+                .encode(x="TTK:Q", tooltip=[alt.Tooltip("TTK:Q", title="Benchmark TTK", format=".2f")]))
+        chart = bars + rule
+    st.altair_chart(chart.properties(height=max(160, 44 * len(results_df) + 50)), width="stretch")
 
     with st.expander("How to read this"):
         st.markdown(
             "- **Expected TTK**: expected number of turns (attacks, reloads and Bleed ticks each use a turn) "
             "to take the defender from full life to zero.\n"
-            "- **Score**: relative to the best weapon in this run, so it is only meaningful within one comparison.\n"
+            "- **Score**: 100 x benchmark TTK / this weapon's TTK. The benchmark is a fixed base ArmaLite M-15A4 "
+            "(70.5 damage, 59.5 accuracy, no bonuses) fighting the same defender, so it scores 100 and a higher "
+            "score means a faster kill. Scores stay comparable between runs with the same fight settings. "
+            "With the benchmark switched off, the best weapon in the run scores 100 instead.\n"
             "- **Ammo depleted %**: chance the main weapon runs dry first. After that the fallback weapon takes over, "
             "and the TTK already includes that.\n"
             "- **Direct damage per attack** ignores Bleed, so it understates Bleed weapons.")
@@ -624,7 +677,10 @@ if saved and saved["rows"]:
         names = list(results_df["Weapon"])
         choice = st.selectbox("Weapon", names)
         weapons_now, _ = parse_weapons(weapons_df)
-        selected = next((w for w in weapons_now if w.name == choice), None)
+        if benchmark_row and choice == benchmark_row["Weapon"]:
+            selected = tm.BENCHMARK_WEAPON
+        else:
+            selected = next((w for w in weapons_now if w.name == choice), None)
         if selected is None:
             st.caption("That weapon is no longer in the table.")
         else:
@@ -633,6 +689,39 @@ if saved and saved["rows"]:
                 selected.deadeye_damage_bonus, selected.expose_crit_bonus,
                 selected.damage_bonus_pct, selected.puncture_chance,
                 selected.penetrate_bonus_pct)
+            breakdown = tm.body_part_breakdown(player, defender, selected)
+            hit_chance = tm.compute_hit_probability(player, defender, selected.weapon_accuracy)
+            st.markdown("**Body-part view**")
+            st.caption(
+                "For a hit that lands: the chance it strikes each body part, the average damage when it does, "
+                "and how much of the weapon's total damage per hit comes from that part. Darker means a bigger "
+                "share of damage. Bleed is not included. Hover a part for details.")
+            # Map on top at its full drawn size (it is unreadable if squeezed beside the table).
+            _, map_column, _ = st.columns([1, 6, 1])
+            with map_column:
+                st.altair_chart(body_map.body_map_chart(breakdown), width="content")
+            if True:
+                part_table = body_map.breakdown_frame(breakdown).sort_values("Share", ascending=False)
+                st.dataframe(
+                    pd.DataFrame({
+                        "Body part": part_table["Body part"],
+                        "Hit chance": part_table["Hit chance"] * 100,
+                        "Avg damage when hit": part_table["Avg damage"],
+                        "Share of damage": part_table["Share"] * 100,
+                    }),
+                    hide_index=True, width="stretch", height=35 * (len(part_table) + 1) + 3,
+                    column_config={
+                        "Hit chance": st.column_config.NumberColumn(
+                            format="%.1f%%", help="Chance that a hit which lands strikes this body part."),
+                        "Avg damage when hit": st.column_config.NumberColumn(
+                            format="%,.0f", help="Average damage of a hit on this part (armor and bonuses included)."),
+                        "Share of damage": st.column_config.ProgressColumn(
+                            format="%.1f%%", min_value=0, max_value=100,
+                            help="Hit chance x average damage, as a share of the weapon's average damage per hit."),
+                    })
+                st.caption(f"Average damage per hit: **{sum(p.hit_probability * p.expected_damage for p in breakdown):,.1f}**. "
+                           f"Chance to hit at all with this weapon: **{hit_chance * 100:.1f}%**.")
+            st.markdown("**Damage values**")
             st.caption("Damage of a single hit that lands, and how likely each value is.")
             st.dataframe(
                 pd.DataFrame({"Damage": [o.damage for o in outcomes],
@@ -640,8 +729,6 @@ if saved and saved["rows"]:
                 hide_index=True,
                 column_config={"Damage": st.column_config.NumberColumn(format="%,d"),
                                "Probability %": st.column_config.NumberColumn(format="%.2f")})
-            st.caption(f"Hit chance with this weapon: "
-                       f"{tm.compute_hit_probability(player, defender, selected.weapon_accuracy) * 100:.1f}%")
 
 # ---------------------------------------------------------------------------
 # Sidebar: save / load settings (after the widgets so it sits at the bottom)
