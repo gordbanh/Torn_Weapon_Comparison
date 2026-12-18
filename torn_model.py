@@ -20,6 +20,8 @@ from typing import Optional
 
 import numpy as np
 
+from weapon_presets import WEAPON_PRESETS
+
 
 # ---------------------------------------------------------------------------
 # Inputs
@@ -157,6 +159,18 @@ DEFAULT_FALLBACK = Weapon(
     rate_of_fire_min=3, rate_of_fire_max=5, clip_size=15,
 )
 
+# Fixed reference weapon for the app's benchmark score: a base ArmaLite M-15A4 with no bonuses.
+# Its rate of fire and clip size come from the ArmaLite M-15A4 entry in the Base weapon presets,
+# so the two stay in sync.
+_ARMALITE_ROF_MIN, _ARMALITE_ROF_MAX, _ARMALITE_CLIP_SIZE, _ = WEAPON_PRESETS["ArmaLite M-15A4"]
+BENCHMARK_WEAPON = Weapon(
+    name="Benchmark: ArmaLite M-15A4",
+    base_weapon="ArmaLite M-15A4",
+    weapon_damage=70.5, weapon_accuracy=59.5,
+    rate_of_fire_min=_ARMALITE_ROF_MIN, rate_of_fire_max=_ARMALITE_ROF_MAX,
+    clip_size=_ARMALITE_CLIP_SIZE,
+)
+
 # The five weapons from the notebook.
 DEFAULT_WEAPONS = [
     Weapon("Mag 7", "Mag 7", 72.84, 72.86, 2, 4, 5, bleed_proc_chance=60, expose_crit_bonus=11),
@@ -199,6 +213,17 @@ BLEED_TICK_COUNT = 9
 class DamageOutcome:
     damage: int
     probability: float
+
+
+@dataclass
+class BodyPartDamage:
+    """What a weapon does to one body part, from the same damage cases the simulator uses."""
+    part: str                  # e.g. "left arm"
+    hit_probability: float     # chance that a hit which lands strikes this part (0-1)
+    expected_damage: float     # average damage of a hit on this part
+    damage_share: float        # this part's share of the weapon's expected damage per hit (0-1)
+    damage_min: int            # lowest damage value a hit on this part can do
+    damage_max: int            # highest damage value a hit on this part can do
 
 
 @dataclass
@@ -291,13 +316,18 @@ def compute_hit_probability(player: Player, defender: Defender, weapon_accuracy:
     return min(100.0, max(0.0, hit)) / 100
 
 
-def build_damage_outcomes(player: Player, defender: Defender, weapon_damage: float,
-                          deadeye_damage_bonus: Optional[float],
-                          expose_crit_bonus: Optional[float],
-                          weapon_damage_bonus: Optional[float] = None,
-                          puncture_chance: Optional[float] = None,
-                          penetrate_bonus_pct: Optional[float] = None) -> list[DamageOutcome]:
-    """Distinct damage values per hit; Deadeye is folded into the critical parts.
+def _damage_cases(player: Player, defender: Defender, weapon_damage: float,
+                  deadeye_damage_bonus: Optional[float],
+                  expose_crit_bonus: Optional[float],
+                  weapon_damage_bonus: Optional[float] = None,
+                  puncture_chance: Optional[float] = None,
+                  penetrate_bonus_pct: Optional[float] = None):
+    """For each body part, yield (body part, chance a landed hit strikes it, damage cases).
+
+    `damage cases` is a list of (probability within that part, rounded damage): one case when the part
+    is always armored or always unarmored, two when armor coverage or Puncture make some hits ignore
+    armor. This is the only place the per-hit damage formula lives; build_damage_outcomes and
+    body_part_breakdown both read it, so they cannot disagree.
 
     Damage bonuses are additive with each other: player bonus + weapon bonus (Powerful etc.)
     + throat bonus (throat only). Deadeye is separate and multiplicative: it multiplies the
@@ -314,10 +344,9 @@ def build_damage_outcomes(player: Player, defender: Defender, weapon_damage: flo
     deadeye = deadeye_damage_bonus or 0
     puncture = min(1.0, max(0.0, (puncture_chance or 0) / 100))
 
-    combined: dict[int, float] = {}
     for body_part, probability_percent, multiplier, is_critical in BODY_PARTS:
         class_probability = crit_rate if is_critical else 1 - crit_rate
-        probability = class_probability * probability_percent / 100
+        part_probability = class_probability * probability_percent / 100
         armor = defender.head_armor if body_part == "head" else defender.body_armor
         penetration = min(100.0, max(0.0, player.armor_penetration_pct + (penetrate_bonus_pct or 0)))
         armor *= (1 - penetration / 100)
@@ -331,16 +360,54 @@ def build_damage_outcomes(player: Player, defender: Defender, weapon_damage: flo
         # that applies is then reduced by penetration. Otherwise no armor applies.
         coverage = coverage_for(defender, body_part) / 100
         armored = (1 - puncture) * min(1.0, max(0.0, coverage))
+        cases = []
         for case_probability, case_armor in ((armored, armor), (1 - armored, 0.0)):
             if case_probability <= 1e-12:
                 continue
             raw_damage = (base_damage_from_strength(strength_effective) * through
                           * (weapon_damage / 10) * multiplier * (100 - case_armor) / 100
                           * (1 + damage_modifier / 100) * deadeye_multiplier)
-            damage = round(raw_damage)
-            combined[damage] = combined.get(damage, 0.0) + probability * case_probability
+            cases.append((case_probability, round(raw_damage)))
+        yield body_part, part_probability, cases
+
+
+def build_damage_outcomes(player: Player, defender: Defender, weapon_damage: float,
+                          deadeye_damage_bonus: Optional[float],
+                          expose_crit_bonus: Optional[float],
+                          weapon_damage_bonus: Optional[float] = None,
+                          puncture_chance: Optional[float] = None,
+                          penetrate_bonus_pct: Optional[float] = None) -> list[DamageOutcome]:
+    """Distinct damage values per hit and how likely each is (see _damage_cases for the rules)."""
+    combined: dict[int, float] = {}
+    for _part, part_probability, cases in _damage_cases(
+            player, defender, weapon_damage, deadeye_damage_bonus, expose_crit_bonus,
+            weapon_damage_bonus, puncture_chance, penetrate_bonus_pct):
+        for case_probability, damage in cases:
+            combined[damage] = combined.get(damage, 0.0) + part_probability * case_probability
     return [DamageOutcome(int(damage), probability)
             for damage, probability in sorted(combined.items())]
+
+
+def body_part_breakdown(player: Player, defender: Defender, weapon: Weapon) -> list[BodyPartDamage]:
+    """Per-body-part hit chance, average damage and damage share for one weapon.
+
+    Built from the same damage cases as build_damage_outcomes, so the shares add up to 100% and the
+    weighted average of `expected_damage` equals the weapon's expected damage per hit. Bleed is not
+    included (it is a separate effect over later turns). Parts are returned in BODY_PARTS order."""
+    rows = []
+    for part, part_probability, cases in _damage_cases(
+            player, defender, weapon.weapon_damage, weapon.deadeye_damage_bonus,
+            weapon.expose_crit_bonus, weapon.damage_bonus_pct, weapon.puncture_chance,
+            weapon.penetrate_bonus_pct):
+        expected = sum(probability * damage for probability, damage in cases)
+        damages = [damage for _probability, damage in cases]
+        rows.append((part, part_probability, expected, min(damages), max(damages)))
+    total = sum(probability * expected for _part, probability, expected, _lo, _hi in rows)
+    return [BodyPartDamage(
+                part=part, hit_probability=probability, expected_damage=expected,
+                damage_share=(probability * expected / total) if total > 0 else 0.0,
+                damage_min=int(low), damage_max=int(high))
+            for part, probability, expected, low, high in rows]
 
 
 # ---------------------------------------------------------------------------
