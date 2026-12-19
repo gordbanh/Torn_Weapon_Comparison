@@ -20,7 +20,8 @@ import weapon_bonuses as wb
 from weapon_presets import WEAPON_PRESETS
 
 # Bonuses whose percent is a chance or share, so it cannot be above 100.
-CHANCE_BONUSES = {"Bleed", "Puncture", "Penetrate", "Sure Shot", "Cripple", "Weaken", "Rage", "Fury"}
+CHANCE_BONUSES = {"Bleed", "Puncture", "Penetrate", "Sure Shot", "Cripple", "Weaken", "Rage", "Fury",
+                  "Deadly", "Double-edged", "Double Tap", "Motivation"}
 
 # Bonuses that only work on melee weapons.
 MELEE_ONLY_BONUSES = {"Rage", "Fury"}

@@ -1,23 +1,27 @@
 """Fight simulator for weapons whose bonuses depend on what has happened so far.
 
 The exact dynamic programs in torn_model.py assume every attack looks the same. Assassinate (first attack
-only), Focus and Frenzy (streaks), Cripple, Weaken and Eviscerate (stacking debuffs) and Rage / Fury (extra
-actions) break that, so a weapon with any of them is simulated instead: thousands of fights run side by side
+only), Focus and Frenzy (streaks), Blindside (full-life only), Cripple, Weaken, Eviscerate and Motivation (stacks)
+and Rage / Fury / Double Tap (extra actions) break that, so a weapon with any of them is simulated instead: thousands of fights run side by side
 with numpy, using the same turn rules as the exact solvers (rounds per attack, reloads, the fallback weapon
 once the ammo is gone, Bleed ticks). With a fixed random seed the same weapon always gives the same number.
 The result carries a standard error so you can see how much the simulation can move.
 
 Rules (see also the README):
-- Frenzy: the accuracy value (weapon accuracy + your accuracy bonus) is multiplied by (1 + Frenzy%) per
-  successive hit before the usual hit chance formula, and damage by the same factor. Focus: the final hit chance
-  is multiplied by (1 + Focus%) per successive miss (capped at 100%). Sure Shot is applied last. Streaks are capped
-  at 25, the longest a fight can last.
+- Frenzy and Focus: the accuracy value (weapon accuracy + your accuracy bonus) is multiplied by (1 + Frenzy%) per
+  successive hit and (1 + Focus%) per successive miss before the usual hit chance formula. Frenzy also multiplies
+  damage by (1 + Frenzy%) per successive hit. Sure Shot is applied last. Streaks are capped at 25, the longest a
+  fight can last.
+- Blindside adds its % to the damage bonus while the defender is at full life.
+- Motivation: on a hit that does damage, chance to add a stack (max 5); each stack raises your Strength and Speed
+  by 10% (every stat, but only those two matter here) for the rest of the fight, including the fallback weapon.
 - Assassinate adds its % to the weapon's damage bonus on the first attack of the fight only.
 - Cripple / Weaken: on a hit that does damage, chance to add a stack (max 3). Each stack takes 25% off the
   defender's Dexterity / Defense for the rest of the fight. Eviscerate: the first damaging hit makes the
   defender take (1 + Eviscerate%) damage for the rest of the fight (it does not stack).
-- Rage (2-8 actions, uniform) and Fury (2 actions) are melee only. Extra actions roll their own hit and damage
-  but apply no on-hit effects (no Bleed, debuffs, or streak changes). Rage is checked before Fury.
+- Rage (2-8 actions, uniform), Fury (2 actions) and Double Tap (2 actions, firearms may use it; the extra hit
+  uses no extra ammo) roll their own hit and damage for each extra action but apply no on-hit effects (no Bleed,
+  debuffs, Motivation or streak changes). Rage is checked before Fury and Double Tap. Rage and Fury are melee only.
 - Debuffs also apply to the fallback weapon. Streaks are lost when the fight switches to the fallback weapon.
 """
 
@@ -32,6 +36,8 @@ SIMULATION_TRIALS = 40_000
 SIMULATION_SEED = 20240601
 STREAK_CAP = 25      # a fight lasts at most 25 turns, so no streak can pass that
 STACK_MAX = 3
+MOTIVATION_MAX = 5
+MOTIVATION_STEP = 0.10
 STACK_STEP = 0.25
 MAX_TURNS = 20_000
 
@@ -58,7 +64,10 @@ def simulate_kill_time(player: tm.Player, defender: tm.Defender, weapon: tm.Weap
     evisc = (weapon.eviscerate_pct or 0) / 100
     bleed_p = (weapon.bleed_proc_chance or 0) / 100
     rage_p = (weapon.rage_chance or 0) / 100
-    fury_p = (weapon.fury_chance or 0) / 100
+    fury_p = 1 - (1 - (weapon.fury_chance or 0) / 100) * (1 - (weapon.double_tap_chance or 0) / 100)
+    blindside = weapon.blindside_pct or 0
+    motivation_p = (weapon.motivation_chance or 0) / 100
+    m_cap = MOTIVATION_MAX if motivation_p else 0
     n_cap = STREAK_CAP if frenzy else 0
     k_cap = STREAK_CAP if focus else 0
     parts = tm.part_bonuses(weapon)
@@ -74,28 +83,39 @@ def simulate_kill_time(player: tm.Player, defender: tm.Defender, weapon: tm.Weap
                 defense=defender.defense * (1 - STACK_STEP * weakens))
         return defenders[key]
 
-    hit_table = np.zeros((n_cap + 1, k_cap + 1, STACK_MAX + 1))
+    users = {}
+
+    def user_with(who: tm.Player, motivation: int) -> tm.Player:
+        """The attacker with `motivation` Motivation stacks: +10% to every stat (strength and speed matter here)."""
+        key = (id(who), motivation)
+        if key not in users:
+            boost = 1 + MOTIVATION_STEP * motivation
+            users[key] = replace(who, strength=who.strength * boost, speed=who.speed * boost) if motivation else who
+        return users[key]
+
+    hit_table = np.zeros((n_cap + 1, k_cap + 1, STACK_MAX + 1, m_cap + 1))
     for n in range(n_cap + 1):
         for k in range(k_cap + 1):
             for c in range(STACK_MAX + 1):
-                if c and not cripple_p:
-                    hit_table[n, k, c] = hit_table[n, k, 0]
-                    continue
-                base = tm.compute_hit_probability(attacker, defender_with(c, 0), accuracy,
-                                                  (1 + frenzy) ** n)
-                base = min(1.0, base * (1 + focus) ** k)          # Focus scales the final hit chance
-                hit_table[n, k, c] = base + (1 - base) * sure
+                for m in range(m_cap + 1):
+                    if c and not cripple_p:
+                        hit_table[n, k, c, m] = hit_table[n, k, 0, m]
+                        continue
+                    base = tm.compute_hit_probability(user_with(attacker, m), defender_with(c, 0), accuracy,
+                                                      (1 + frenzy) ** n * (1 + focus) ** k)
+                    hit_table[n, k, c, m] = base + (1 - base) * sure
 
     damage_tables = {}
 
-    def damage_table(n: int, w: int, e: int, first: int):
-        key = (n, w, e, first)
+    def damage_table(n: int, w: int, e: int, first: int, full: int, m: int):
+        key = (n, w, e, first, full, m)
         if key not in damage_tables:
             outcomes = tm.build_damage_outcomes(
-                attacker, defender_with(0, w), weapon.weapon_damage, weapon.deadeye_damage_bonus,
-                weapon.expose_crit_bonus, modifier + (assassinate if first else 0),
+                user_with(attacker, m), defender_with(0, w), weapon.weapon_damage, weapon.deadeye_damage_bonus,
+                weapon.expose_crit_bonus, modifier + (assassinate if first else 0) + (blindside if full else 0),
                 weapon.puncture_chance, weapon.penetrate_bonus_pct, parts,
-                (1 + frenzy) ** n * ((1 + evisc) if e else 1.0))
+                (1 + frenzy) ** n * ((1 + evisc) if e else 1.0),
+                weapon.deadly_chance, weapon.double_edged_chance)
             values = np.array([o.damage for o in outcomes], dtype=np.int64)
             cumulative = np.cumsum([o.probability for o in outcomes])
             damage_tables[key] = (values, cumulative / cumulative[-1])
@@ -103,19 +123,20 @@ def simulate_kill_time(player: tm.Player, defender: tm.Defender, weapon: tm.Weap
 
     fallback_tables = {}
 
-    def fallback_damage_table(w: int, e: int):
-        key = (w, e)
+    def fallback_damage_table(w: int, e: int, m: int):
+        key = (w, e, m)
         if key not in fallback_tables:
             outcomes = tm.build_damage_outcomes(
-                player, defender_with(0, w), fallback.weapon_damage, None, None,
+                user_with(player, m), defender_with(0, w), fallback.weapon_damage, None, None,
                 extra_multiplier=(1 + evisc) if e else 1.0)
             values = np.array([o.damage for o in outcomes], dtype=np.int64)
             cumulative = np.cumsum([o.probability for o in outcomes])
             fallback_tables[key] = (values, cumulative / cumulative[-1])
         return fallback_tables[key]
 
-    fallback_hit = np.array([tm.compute_hit_probability(player, defender_with(c, 0), fallback.weapon_accuracy)
-                             for c in range(STACK_MAX + 1)])
+    fallback_hit = np.array([[tm.compute_hit_probability(user_with(player, m), defender_with(c, 0),
+                                                         fallback.weapon_accuracy)
+                              for m in range(m_cap + 1)] for c in range(STACK_MAX + 1)])
 
     def ammo_sampler(user, weapon_):
         outcomes = tm.build_ammo_outcomes(user, weapon_.rate_of_fire_min, weapon_.rate_of_fire_max)
@@ -127,22 +148,27 @@ def simulate_kill_time(player: tm.Player, defender: tm.Defender, weapon: tm.Weap
         main_ammo = ammo_sampler(attacker, weapon)
         fallback_ammo = ammo_sampler(player, fallback)
 
-    def draw_damage(index, n, w, e, first, tables):
-        """Damage for the trials in `index`, grouping them by table so each group is one searchsorted."""
+    def draw_damage(index, tables, first):
+        """Damage for the trials in `index`, grouping them by table so each group is one searchsorted.
+
+        The table is picked from each trial's Frenzy streak, debuff stacks, Motivation stacks, whether it is the
+        first turn (`first`) and whether the defender is still at full life (Blindside)."""
         out = np.zeros(len(index), dtype=np.int64)
-        codes = ((n[index].astype(np.int64) * 4 + w[index]) * 2 + e[index]) * 2 + first[index]
+        full = (life[index] >= defender.life).astype(np.int64)
+        codes = ((((n[index] * 4 + w[index]) * 2 + e[index]) * 2 + first[index]) * 2 + full) * 6 + m[index]
         for code in np.unique(codes):
             where = np.flatnonzero(codes == code)
-            first_flag = int(code % 2)
-            e_flag = int((code // 2) % 2)
-            w_value = int((code // 4) % 4)
-            n_value = int(code // 16)
-            values, cumulative = tables(n_value, w_value, e_flag, first_flag)
+            rest, m_value = divmod(int(code), 6)
+            rest, full_flag = divmod(rest, 2)
+            rest, first_flag = divmod(rest, 2)
+            rest, e_flag = divmod(rest, 2)
+            n_value, w_value = divmod(rest, 4)
+            values, cumulative = tables(n_value, w_value, e_flag, first_flag, full_flag, m_value)
             out[where] = _sample(rng, values, cumulative, len(where))
         return out
 
     main_tables = damage_table
-    fb_tables = lambda n, w, e, first: fallback_damage_table(w, e)       # noqa: E731
+    fb_tables = lambda n, w, e, first, full, m: fallback_damage_table(w, e, m)       # noqa: E731
 
     # ---- state ------------------------------------------------------------------------------
     life = np.full(trials, defender.life, dtype=np.int64)
@@ -153,6 +179,7 @@ def simulate_kill_time(player: tm.Player, defender: tm.Defender, weapon: tm.Weap
     c = np.zeros(trials, dtype=np.int64)       # Cripple stacks
     w = np.zeros(trials, dtype=np.int64)       # Weaken stacks
     e = np.zeros(trials, dtype=np.int64)       # Eviscerate active
+    m = np.zeros(trials, dtype=np.int64)       # Motivation stacks
     bleed_damage = np.zeros(trials, dtype=np.int64)
     bleed_tick = np.zeros(trials, dtype=np.int64)
     bleed_on = np.zeros(trials, dtype=bool)
@@ -207,9 +234,9 @@ def simulate_kill_time(player: tm.Player, defender: tm.Defender, weapon: tm.Weap
             if not melee:
                 used = _sample(rng, *main_ammo, len(index))
                 rounds[index] -= np.minimum(used, rounds[index])
-            hit = rng.random(len(index)) < hit_table[n[index], k[index], c[index]]
+            hit = rng.random(len(index)) < hit_table[n[index], k[index], c[index], m[index]]
             hit_index = index[hit]
-            damage = draw_damage(hit_index, n, w, e, first, main_tables) if len(hit_index) else zeros[:0]
+            damage = draw_damage(hit_index, main_tables, first) if len(hit_index) else zeros[:0]
             life[hit_index] -= damage
             turn_damage_hit[hit_index] = damage
             landed = hit_index[damage > 0]
@@ -219,6 +246,8 @@ def simulate_kill_time(player: tm.Player, defender: tm.Defender, weapon: tm.Weap
                 w[landed] = np.minimum(STACK_MAX, w[landed] + (rng.random(len(landed)) < weaken_p))
             if evisc:
                 e[landed] = 1
+            if motivation_p:
+                m[landed] = np.minimum(m_cap, m[landed] + (rng.random(len(landed)) < motivation_p))
             if bleed_p:
                 proc[hit_index] = rng.random(len(hit_index)) < bleed_p
             if frenzy:
@@ -227,7 +256,7 @@ def simulate_kill_time(player: tm.Player, defender: tm.Defender, weapon: tm.Weap
                 k[index] = np.where(hit, 0, np.minimum(k_cap, k[index] + 1))
 
             # Rage / Fury: extra actions that roll their own hit and damage but change no state.
-            if melee and (rage_p or fury_p):
+            if rage_p or fury_p:
                 rage = rng.random(len(index)) < rage_p
                 fury = ~rage & (rng.random(len(index)) < fury_p)
                 extras = np.zeros(trials, dtype=np.int64)
@@ -238,19 +267,19 @@ def simulate_kill_time(player: tm.Player, defender: tm.Defender, weapon: tm.Weap
                     if not len(extra_index):
                         break
                     extra_hit = extra_index[rng.random(len(extra_index))
-                                            < hit_table[n[extra_index], k[extra_index], c[extra_index]]]
+                                            < hit_table[n[extra_index], k[extra_index], c[extra_index], m[extra_index]]]
                     if len(extra_hit):
-                        life[extra_hit] -= draw_damage(extra_hit, n, w, e, first, main_tables)
+                        life[extra_hit] -= draw_damage(extra_hit, main_tables, first)
 
         # ---- fallback weapon attack ----
         index = np.flatnonzero(fallback_attack)
         if len(index):
             used = _sample(rng, *fallback_ammo, len(index))
             fb_rounds[index] -= np.minimum(used, fb_rounds[index])
-            hit = rng.random(len(index)) < fallback_hit[c[index]]
+            hit = rng.random(len(index)) < fallback_hit[c[index], m[index]]
             hit_index = index[hit]
             if len(hit_index):
-                life[hit_index] -= draw_damage(hit_index, n, w, e, zeros, fb_tables)
+                life[hit_index] -= draw_damage(hit_index, fb_tables, zeros)
 
         # ---- Bleed tick, then a new proc replaces the old bleed ----
         if bleed_p:
