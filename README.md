@@ -17,6 +17,7 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
 - `body_map.py` - draws the body-part diagram used in the Per-hit damage breakdown (an SVG string, no Streamlit needed).
 - `weapon_form.py` - the Weapons section: one form per weapon (Base weapon, Damage, Accuracy, Bonus 1 and 2, automatic name),
   plus the code that turns the forms into `Weapon` objects and loads older settings files.
+- `torn_sim.py` - the fight simulator used for weapons with streak, stack, first-turn or extra-action bonuses (rules in its docstring).
 - `weapon_bonuses.py` - the weapon bonus dictionary (all 52 bonuses from the spreadsheet) and which of them the
   calculation uses.
 - `app.py` - the Streamlit UI. Attacker and Defender inputs are generated from the `*_FIELDS` lists at the top; weapon comparison is the primary page workflow.
@@ -44,7 +45,7 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
 - Melee weapons: set a weapon form's Type to Melee. It uses the same damage and bonus rules as a firearm but attacks once per
   turn with unlimited ammo, so RoF min, RoF max, Clip size, reloads and the fallback weapon do not apply (those cells are
   ignored). The calculation is `solve_unlimited_ammo()` in `torn_model.py`; `Weapon.weapon_type` is "Firearm" or "Melee".
-- Weapon forms: choose a Base weapon (fills in rate of fire and clip size, editable under Firing details), enter Damage and Accuracy, then pick up to two bonuses and their %. The name defaults to the base weapon plus each bonus and its % (for example `ArmaLite M-15A4 Deadeye 45%`); type to rename, clear it to go back to the default. Choosing a bonus shows its row from the weapon bonus dictionary, and the full dictionary is in an expander below the forms. Only bonuses the calculation uses are in the dropdowns (Achilles, Berserk, Bleed, Crusher, Cupid, Deadeye, Empower, Expose, Grace, Penetrate, Powerful, Puncture, Quicken, Roshambo, Specialist, Sure Shot, Throttle).
+- Weapon forms: choose a Base weapon (fills in rate of fire and clip size, editable under Firing details), enter Damage and Accuracy, then pick up to two bonuses and their %. The name defaults to the base weapon plus each bonus and its % (for example `ArmaLite M-15A4 Deadeye 45%`); type to rename, clear it to go back to the default. Choosing a bonus shows its row from the weapon bonus dictionary, and the full dictionary is in an expander below the forms. Only bonuses the calculation uses are in the dropdowns (everything in the dictionary except Slow, Wither, Paralyze, Disarm, Stun, Suppress and a few not yet modelled; see the CHANGELOG).
 - Large stats (strength, speed, defense, dexterity, life) are text boxes that accept and show commas.
 - Default stat values live in the dataclasses. The Weapons section starts with two blank forms; use Add weapon, Copy and Remove to build the list you want to compare. Historical model presets remain defined in `torn_model.py` but are not automatically loaded into the editor.
 

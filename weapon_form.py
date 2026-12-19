@@ -20,7 +20,10 @@ import weapon_bonuses as wb
 from weapon_presets import WEAPON_PRESETS
 
 # Bonuses whose percent is a chance or share, so it cannot be above 100.
-CHANCE_BONUSES = {"Bleed", "Puncture", "Penetrate", "Sure Shot"}
+CHANCE_BONUSES = {"Bleed", "Puncture", "Penetrate", "Sure Shot", "Cripple", "Weaken", "Rage", "Fury"}
+
+# Bonuses that only work on melee weapons.
+MELEE_ONLY_BONUSES = {"Rage", "Fury"}
 
 # Bonuses that limit the weapon to a single clip (no reloads).
 SINGLE_CLIP_BONUSES = {"Specialist"}
@@ -130,6 +133,11 @@ def parse_weapons(records: list[dict]):
                 key in missing for key in ("RoF min", "RoF max", "Clip size")) else ""
             errors.append(f"{label}: fill in {', '.join(missing)}{hint}.")
         errors.extend(f"{label}: {problem}." for problem in problems)
+        for slot in (1, 2):
+            chosen_bonus = wb.lookup(_clean(record.get(f"bonus_{slot}")))
+            if chosen_bonus and chosen_bonus.name in MELEE_ONLY_BONUSES and not melee:
+                problems.append(f"{chosen_bonus.name} works on melee weapons only")
+                errors.append(f"{label}: {chosen_bonus.name} works on melee weapons only (set Type to Melee).")
         if missing or problems:
             continue
 

@@ -136,6 +136,15 @@ class Weapon:
     berserk_pct: Optional[float] = None            # +% damage, accuracy -half of it (points)
     grace_pct: Optional[float] = None              # +accuracy (points), damage -half of it (%)
     single_clip: bool = False                      # Specialist: the weapon gets one clip and never reloads
+    # State-dependent bonuses (these make the fight use the simulator, see torn_sim.py)
+    assassinate_pct: Optional[float] = None        # +% damage on the first attack of the fight (additive)
+    focus_pct: Optional[float] = None              # x(1+%) accuracy per successive miss, lost on a hit
+    frenzy_pct: Optional[float] = None             # x(1+%) damage and accuracy per successive hit, lost on a miss
+    cripple_chance: Optional[float] = None         # % chance per damaging hit: defender Dexterity -25% (up to 3)
+    weaken_chance: Optional[float] = None          # % chance per damaging hit: defender Defense -25% (up to 3)
+    eviscerate_pct: Optional[float] = None         # defender takes +% damage once a damaging hit landed
+    rage_chance: Optional[float] = None            # melee: % chance of 2-8 actions in a turn
+    fury_chance: Optional[float] = None            # melee: % chance of 2 actions in a turn
 
     def key(self) -> dict:
         """Everything that affects the result (the name does not)."""
@@ -143,6 +152,16 @@ class Weapon:
         data.pop("name")
         data.pop("base_weapon")
         return data
+
+
+STATEFUL_FIELDS = ("assassinate_pct", "focus_pct", "frenzy_pct", "cripple_chance", "weaken_chance",
+                   "eviscerate_pct", "rage_chance", "fury_chance")
+
+
+def needs_simulation(weapon: "Weapon") -> bool:
+    """True when the weapon has a bonus that depends on the fight so far (streaks, stacks, first turn,
+    extra actions). Those fights are simulated instead of solved exactly."""
+    return any(getattr(weapon, field) for field in STATEFUL_FIELDS)
 
 
 FIREARM, MELEE = "Firearm", "Melee"
@@ -256,6 +275,8 @@ class CombatResult:
     hit_probability: float
     expected_damage_per_hit: float
     direct_damage_per_attack: float           # hit chance * damage per hit, ignores Bleed
+    standard_error: Optional[float] = None    # simulated fights only: +/- on expected_turns_to_kill
+    method: str = "Exact"                     # "Exact" (dynamic program) or "Simulated"
 
 
 # ---------------------------------------------------------------------------
@@ -294,10 +315,16 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError(f"{weapon.name}: penetrate cannot be negative.")
     if weapon.puncture_chance is not None and not 0 <= weapon.puncture_chance <= 100:
         raise ValueError(f"{weapon.name}: puncture chance must be between 0 and 100.")
+    for field in ("cripple_chance", "weaken_chance", "rage_chance", "fury_chance"):
+        if getattr(weapon, field) is not None and not 0 <= getattr(weapon, field) <= 100:
+            raise ValueError(f"{weapon.name}: {field.split('_')[0]} chance must be between 0 and 100.")
+    if (weapon.rage_chance or weapon.fury_chance) and not is_melee(weapon):
+        raise ValueError(f"{weapon.name}: Rage and Fury work on melee weapons only.")
     if weapon.sure_shot_chance is not None and not 0 <= weapon.sure_shot_chance <= 100:
         raise ValueError(f"{weapon.name}: Sure Shot chance must be between 0 and 100.")
     for field in (*PART_BONUS_FIELDS.values(), "quicken_speed_pct", "empower_strength_pct",
-                  "berserk_pct", "grace_pct"):
+                  "berserk_pct", "grace_pct", "assassinate_pct", "focus_pct", "frenzy_pct",
+                  "eviscerate_pct"):
         if (getattr(weapon, field) or 0) < 0:
             raise ValueError(f"{weapon.name}: {field.split('_')[0]} cannot be negative.")
 
@@ -329,7 +356,8 @@ def damage_through(attacker_strength_effective, defender_defense_effective):
     return (100 - mitigation) / 100
 
 
-def compute_hit_probability(player: Player, defender: Defender, weapon_accuracy: float) -> float:
+def compute_hit_probability(player: Player, defender: Defender, weapon_accuracy: float,
+                            accuracy_multiplier: float = 1.0) -> float:
     ratio = (effective_stat(player.speed, player.speed_bonus_pct)
              / effective_stat(defender.dexterity, defender.dexterity_bonus_pct))
     if ratio >= 64:
@@ -340,7 +368,7 @@ def compute_hit_probability(player: Player, defender: Defender, weapon_accuracy:
         base_hit = 50 / 7 * (8 * np.sqrt(ratio) - 1)
     else:
         base_hit = 0.0
-    accuracy = weapon_accuracy + player.accuracy_bonus
+    accuracy = (weapon_accuracy + player.accuracy_bonus) * accuracy_multiplier
     if base_hit > 50:
         hit = base_hit + ((accuracy - 50) / 50) * (100 - base_hit)
     else:
@@ -404,7 +432,8 @@ def _damage_cases(player: Player, defender: Defender, weapon_damage: float,
                   weapon_damage_bonus: Optional[float] = None,
                   puncture_chance: Optional[float] = None,
                   penetrate_bonus_pct: Optional[float] = None,
-                  part_bonus_pct: Optional[dict] = None):
+                  part_bonus_pct: Optional[dict] = None,
+                  extra_multiplier: float = 1.0):
     """For each body part, yield (body part, chance a landed hit strikes it, damage cases).
 
     `damage cases` is a list of (probability within that part, rounded damage): one case when the part
@@ -452,7 +481,8 @@ def _damage_cases(player: Player, defender: Defender, weapon_damage: float,
                 continue
             raw_damage = (base_damage_from_strength(strength_effective) * through
                           * (weapon_damage / 10) * multiplier * (100 - case_armor) / 100
-                          * (1 + damage_modifier / 100) * deadeye_multiplier * part_multiplier)
+                          * (1 + damage_modifier / 100) * deadeye_multiplier * part_multiplier
+                          * extra_multiplier)
             cases.append((case_probability, round(raw_damage)))
         yield body_part, part_probability, cases
 
@@ -463,12 +493,13 @@ def build_damage_outcomes(player: Player, defender: Defender, weapon_damage: flo
                           weapon_damage_bonus: Optional[float] = None,
                           puncture_chance: Optional[float] = None,
                           penetrate_bonus_pct: Optional[float] = None,
-                          part_bonus_pct: Optional[dict] = None) -> list[DamageOutcome]:
+                          part_bonus_pct: Optional[dict] = None,
+                          extra_multiplier: float = 1.0) -> list[DamageOutcome]:
     """Distinct damage values per hit and how likely each is (see _damage_cases for the rules)."""
     combined: dict[int, float] = {}
     for _part, part_probability, cases in _damage_cases(
             player, defender, weapon_damage, deadeye_damage_bonus, expose_crit_bonus,
-            weapon_damage_bonus, puncture_chance, penetrate_bonus_pct, part_bonus_pct):
+            weapon_damage_bonus, puncture_chance, penetrate_bonus_pct, part_bonus_pct, extra_multiplier):
         for case_probability, damage in cases:
             combined[damage] = combined.get(damage, 0.0) + part_probability * case_probability
     return [DamageOutcome(int(damage), probability)
@@ -574,6 +605,10 @@ def _shift_down(vector, shift):
 # Dynamic program
 # ---------------------------------------------------------------------------
 
+FALLBACK_MAX_PASSES = 200
+FALLBACK_TOLERANCE = 1e-4
+
+
 def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
                           fallback: Weapon):
     """Expected remaining turns once the ammo runs out.
@@ -606,7 +641,11 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
     expected_turns = boundary.copy()
     averaged_turns = np.zeros_like(boundary)
 
-    for _ in range(3):
+    # Each pass lets the cycle repeat one more time, so iterate until the values stop changing. With few
+    # clips (for example a Specialist weapon, or Clips = 1) a fight needs many cycles and three passes
+    # are not enough; with 3 clips it converges in a handful.
+    for _ in range(FALLBACK_MAX_PASSES):
+        previous_turns = expected_turns
         rank_columns = {depleted_rank: (expected_turns, averaged_turns)}
         for rank in range(depleted_rank + 1, max_rank + 1):
             clip_rounds = rank % (clip_size + 1)
@@ -644,6 +683,8 @@ def solve_fallback_column(player: Player, defender: Defender, damage_outcomes,
             new_turns[1:] += probability * (1 + non_proc_turns)
         expected_turns = new_turns
         averaged_turns = average_over_hit_damage(expected_turns, fallback_outcomes)
+        if float(np.max(np.abs(expected_turns - previous_turns))) < FALLBACK_TOLERANCE:
+            break
 
     return expected_turns
 
@@ -830,6 +871,16 @@ def run_combat(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError(f"{weapon.name}: this weapon deals no damage, so the fight never ends.")
 
     bleed_probability = (weapon.bleed_proc_chance or 0) / 100
+
+    if needs_simulation(weapon):
+        import torn_sim
+        mean, error, depletion = torn_sim.simulate_kill_time(player, defender, weapon, fallback)
+        return CombatResult(
+            expected_turns_to_kill=mean, kill_probability=1.0,
+            ammo_depletion_percent=depletion if compute_depletion else None,
+            hit_probability=hit_probability_value, expected_damage_per_hit=expected_damage,
+            direct_damage_per_attack=expected_damage * hit_probability_value,
+            standard_error=error, method="Simulated")
 
     if is_melee(weapon):
         # No ammo, no reload, no fallback: the weapon attacks every turn until the defender is down.

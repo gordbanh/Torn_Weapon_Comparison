@@ -406,7 +406,7 @@ if run_clicked:
             st.error(message)
 
         if tasks:
-            st.info("The first run takes roughly 15 seconds per weapon; unchanged weapons are cached after that.")
+            st.info("The first run takes roughly 15-25 seconds per firearm; unchanged weapons are cached after that.")
             progress = st.progress(0.0, text="Starting...")
             raw = run_batch(tasks, want_parallel, progress)
             progress.empty()
@@ -425,6 +425,8 @@ if run_clicked:
                         "Avg damage per hit": result["expected_damage_per_hit"],
                         "Direct damage per attack": result["direct_damage_per_attack"],
                         "Ammo depleted %": result["ammo_depletion_percent"],
+                        "Method": ("Exact" if result.get("standard_error") is None
+                                   else f"Simulated ±{result['standard_error']:.2f}"),
                     }
                     if is_benchmark:
                         benchmark_row = row
@@ -524,6 +526,10 @@ if saved and saved["rows"]:
             "With the benchmark switched off, the best weapon in the run scores 100 instead.\n"
             "- **Ammo depleted %**: chance a firearm runs dry first. After that the fallback weapon takes over, "
             "and the TTK already includes that. Melee weapons have unlimited ammo, so they show 0.\n"
+            "- **Method**: most weapons are solved exactly. A weapon with Assassinate, Focus, Frenzy, Cripple, Weaken, "
+            "Eviscerate, Rage or Fury depends on what has happened earlier in the fight, so it is simulated "
+            "(40,000 fights, fixed random seed so the number is repeatable); the ± is one standard error on its "
+            "expected TTK. Hit chance and Avg damage per hit are shown at the start of the fight.\n"
             "- **Direct damage per attack** ignores Bleed, so it understates Bleed weapons.")
 
     with st.expander("Per-hit damage breakdown"):
