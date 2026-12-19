@@ -2,3 +2,4 @@ streamlit>=1.52
 numpy
 pandas
 altair
+requests

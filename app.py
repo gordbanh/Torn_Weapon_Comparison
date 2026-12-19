@@ -227,17 +227,55 @@ def parse_armor_sets(df: pd.DataFrame):
 # Running the model (with a cache shared across reruns)
 # ---------------------------------------------------------------------------
 
+def remote_database():
+    """The Supabase connection from Streamlit's Secrets, or None when none is set up."""
+    try:
+        section = st.secrets["supabase"]
+        return result_cache.Remote(section["url"], section["key"])
+    except Exception:
+        return None
+
+
 @st.cache_resource
 def result_store() -> dict:
-    """Results shared by every session; starts from the file saved on disk by earlier runs."""
-    return result_cache.load()
+    """Results shared by every session: the file saved on disk by earlier runs plus the Supabase table."""
+    store = result_cache.load()
+    status()["remote"] = "not set up"
+    remote = remote_database()
+    if remote is not None:
+        try:
+            saved = remote.load()
+            store.update(saved)
+            status()["remote"] = f"connected, {len(saved)} results in the database"
+        except Exception as error:
+            status()["remote"] = f"could not reach the database ({type(error).__name__})"
+    return store
+
+
+@st.cache_resource
+def status() -> dict:
+    return {}
+
+
+def save_results(new_keys=None) -> None:
+    """Write to the local file and, when connected, push the new results to the database."""
+    store = result_store()
+    result_cache.save(store)
+    remote = remote_database()
+    if remote is not None and new_keys:
+        try:
+            remote.save({key: store[key] for key in new_keys if key in store})
+            status()["remote"] = "connected"
+        except Exception as error:
+            status()["remote"] = f"could not save to the database ({type(error).__name__})"
 
 
 def run_batch(tasks: dict, parallel: bool, progress) -> dict:
     """tasks: {cache_key: args tuple}. Returns {cache_key: result dict or {'error': msg}}."""
     store = result_store()
-    out = {k: store[k] for k in tasks if k in store}
-    todo = {k: v for k, v in tasks.items() if k not in store}
+    ids = {k: result_cache.digest(k) for k in tasks}
+    out = {k: store[ids[k]] for k in tasks if ids[k] in store}
+    todo = {k: v for k, v in tasks.items() if ids[k] not in store}
     done = len(out)
     total = len(tasks)
     progress.progress(done / total if total else 1.0)
@@ -245,7 +283,7 @@ def run_batch(tasks: dict, parallel: bool, progress) -> dict:
     def finish(key, result):
         nonlocal done
         if "error" not in result:
-            store[key] = result
+            store[ids[key]] = result
         out[key] = result
         done += 1
         progress.progress(done / total, text=f"{done} of {total} weapons done")
@@ -260,7 +298,7 @@ def run_batch(tasks: dict, parallel: bool, progress) -> dict:
                         finish(futures[future], future.result())
                     except ValueError as error:
                         finish(futures[future], {"error": str(error)})
-            result_cache.save(store)
+            save_results([ids[k] for k in todo])
             return out
         except Exception:
             todo = {k: v for k, v in todo.items() if k not in out}  # fall back to sequential
@@ -270,7 +308,7 @@ def run_batch(tasks: dict, parallel: bool, progress) -> dict:
             finish(key, tm.run_combat_from_dicts(args))
         except ValueError as error:
             finish(key, {"error": str(error)})
-    result_cache.save(store)
+    save_results([ids[k] for k in todo])
     return out
 
 
@@ -607,6 +645,9 @@ with st.sidebar:
         store = result_store()
         st.caption(f"{len(store)} calculated results are saved, so unchanged weapons are not recalculated "
                    "(also after the app restarts). Download them to keep a copy; upload one to restore it.")
+        database_status = status().get("remote", "not set up")
+        st.caption(f"Database: {database_status}." + (" See the README to connect one."
+                                                      if database_status == "not set up" else ""))
         st.download_button("Download saved results", result_cache.to_text(store),
                            file_name="torn_results.json", mime="application/json", disabled=not store)
         st.file_uploader("Results file", type="json", key="results_upload")
@@ -615,13 +656,19 @@ with st.sidebar:
             loaded = result_cache.from_text(upload.getvalue().decode("utf-8", "replace")) if upload else {}
             if loaded:
                 store.update(loaded)
-                result_cache.save(store)
+                save_results(list(loaded))
                 st.success(f"Loaded {len(loaded)} results.")
             else:
                 st.error("That file is missing, damaged, or was saved by an older version of the model.")
         if st.button("Clear saved results"):
             store.clear()
             result_cache.save(store)
+            remote = remote_database()
+            if remote is not None:
+                try:
+                    remote.clear()
+                except Exception:
+                    pass
             st.rerun()
     message = st.session_state.get("settings_message")
     if message:

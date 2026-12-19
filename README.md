@@ -64,3 +64,24 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
   while the app is running, so changing one weapon only recomputes that one.
 - "Also compute ammo depletion %" off roughly halves the time.
 - Hosting: push the folder to GitHub and deploy on Streamlit Community Cloud (free).
+
+## Saving results permanently (Supabase)
+
+Results are always kept in a local `.result_cache.json`, which Streamlit Community Cloud wipes when the app is
+rebuilt. To keep them for good, connect a free Supabase project:
+
+1. In Supabase open **SQL Editor**, paste the contents of `supabase_setup.sql` and run it once. It creates the
+   `torn_results` table and locks it so only the secret key can use it.
+2. In Streamlit Community Cloud open the app, **Settings > Secrets**, and paste (with your own values, from the
+   Supabase **Project Settings > API Keys** page; use the **secret** key, never commit it to GitHub):
+
+   ```toml
+   [supabase]
+   url = "https://YOUR-PROJECT.supabase.co"
+   key = "sb_secret_..."
+   ```
+3. Reboot the app. The sidebar's **Saved results** section shows `Database: connected`. New results are pushed to
+   the table and loaded back on every start. To try it on your computer, put the same lines in
+   `.streamlit/secrets.toml` (it is git-ignored).
+
+If the database cannot be reached the app keeps working from the local file and the sidebar says so.

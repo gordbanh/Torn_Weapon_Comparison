@@ -143,6 +143,12 @@ class Weapon:
     cripple_chance: Optional[float] = None         # % chance per damaging hit: defender Dexterity -25% (up to 3)
     weaken_chance: Optional[float] = None          # % chance per damaging hit: defender Defense -25% (up to 3)
     eviscerate_pct: Optional[float] = None         # defender takes +% damage once a damaging hit landed
+    blindside_pct: Optional[float] = None          # +% damage (additive) while the defender is at full life
+    motivation_chance: Optional[float] = None      # % chance per damaging hit: your stats +10% (up to 5 stacks)
+    double_tap_chance: Optional[float] = None      # % chance of a second hit in a turn (same as Fury, no extra ammo)
+    # Per-hit chance bonuses that fit the exact solver (they only change the damage of a hit)
+    deadly_chance: Optional[float] = None          # % chance a hit gets +500% damage (additive)
+    double_edged_chance: Optional[float] = None    # % chance a hit does double damage (self injury is not modelled)
     rage_chance: Optional[float] = None            # melee: % chance of 2-8 actions in a turn
     fury_chance: Optional[float] = None            # melee: % chance of 2 actions in a turn
 
@@ -158,7 +164,8 @@ class Weapon:
 MODEL_VERSION = "2026-12-19.1"
 
 STATEFUL_FIELDS = ("assassinate_pct", "focus_pct", "frenzy_pct", "cripple_chance", "weaken_chance",
-                   "eviscerate_pct", "rage_chance", "fury_chance")
+                   "eviscerate_pct", "rage_chance", "fury_chance", "blindside_pct", "motivation_chance",
+                   "double_tap_chance")
 
 
 def needs_simulation(weapon: "Weapon") -> bool:
@@ -243,6 +250,8 @@ BODY_PARTS = [
     ("heart",       10, 1.0,      True),
 ]
 
+DEADLY_BONUS_PCT = 500
+
 # Bleed: first tick is 45% of the hit's damage, then 40%, 35% ... 5%.
 BLEED_FIRST_TICK_PERCENT = 45
 BLEED_TICK_DECAY_PERCENT = 5
@@ -318,7 +327,8 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError(f"{weapon.name}: penetrate cannot be negative.")
     if weapon.puncture_chance is not None and not 0 <= weapon.puncture_chance <= 100:
         raise ValueError(f"{weapon.name}: puncture chance must be between 0 and 100.")
-    for field in ("cripple_chance", "weaken_chance", "rage_chance", "fury_chance"):
+    for field in ("cripple_chance", "weaken_chance", "rage_chance", "fury_chance", "motivation_chance",
+                  "double_tap_chance", "deadly_chance", "double_edged_chance"):
         if getattr(weapon, field) is not None and not 0 <= getattr(weapon, field) <= 100:
             raise ValueError(f"{weapon.name}: {field.split('_')[0]} chance must be between 0 and 100.")
     if (weapon.rage_chance or weapon.fury_chance) and not is_melee(weapon):
@@ -327,7 +337,7 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError(f"{weapon.name}: Sure Shot chance must be between 0 and 100.")
     for field in (*PART_BONUS_FIELDS.values(), "quicken_speed_pct", "empower_strength_pct",
                   "berserk_pct", "grace_pct", "assassinate_pct", "focus_pct", "frenzy_pct",
-                  "eviscerate_pct"):
+                  "eviscerate_pct", "blindside_pct"):
         if (getattr(weapon, field) or 0) < 0:
             raise ValueError(f"{weapon.name}: {field.split('_')[0]} cannot be negative.")
 
@@ -426,7 +436,8 @@ def weapon_damage_outcomes(player: Player, defender: Defender, weapon: "Weapon")
     attacker, _accuracy, damage_modifier = weapon_effects(player, weapon)
     return build_damage_outcomes(
         attacker, defender, weapon.weapon_damage, weapon.deadeye_damage_bonus, weapon.expose_crit_bonus,
-        damage_modifier, weapon.puncture_chance, weapon.penetrate_bonus_pct, part_bonuses(weapon))
+        damage_modifier, weapon.puncture_chance, weapon.penetrate_bonus_pct, part_bonuses(weapon), 1.0,
+        weapon.deadly_chance, weapon.double_edged_chance)
 
 
 def _damage_cases(player: Player, defender: Defender, weapon_damage: float,
@@ -436,7 +447,9 @@ def _damage_cases(player: Player, defender: Defender, weapon_damage: float,
                   puncture_chance: Optional[float] = None,
                   penetrate_bonus_pct: Optional[float] = None,
                   part_bonus_pct: Optional[dict] = None,
-                  extra_multiplier: float = 1.0):
+                  extra_multiplier: float = 1.0,
+                  deadly_chance: Optional[float] = None,
+                  double_edged_chance: Optional[float] = None):
     """For each body part, yield (body part, chance a landed hit strikes it, damage cases).
 
     `damage cases` is a list of (probability within that part, rounded damage): one case when the part
@@ -479,14 +492,24 @@ def _damage_cases(player: Player, defender: Defender, weapon_damage: float,
         coverage = coverage_for(defender, body_part) / 100
         armored = (1 - puncture) * min(1.0, max(0.0, coverage))
         cases = []
+        # Per-hit random bonuses: Deadly (+500% damage, additive with the other damage bonuses) and
+        # Double-edged (x2 damage). They are independent, so each armor case splits into up to four.
+        deadly = min(1.0, max(0.0, (deadly_chance or 0) / 100))
+        double_edged = min(1.0, max(0.0, (double_edged_chance or 0) / 100))
         for case_probability, case_armor in ((armored, armor), (1 - armored, 0.0)):
             if case_probability <= 1e-12:
                 continue
-            raw_damage = (base_damage_from_strength(strength_effective) * through
-                          * (weapon_damage / 10) * multiplier * (100 - case_armor) / 100
-                          * (1 + damage_modifier / 100) * deadeye_multiplier * part_multiplier
-                          * extra_multiplier)
-            cases.append((case_probability, round(raw_damage)))
+            for deadly_on, deadly_probability in ((True, deadly), (False, 1 - deadly)):
+                for edged_on, edged_probability in ((True, double_edged), (False, 1 - double_edged)):
+                    split_probability = case_probability * deadly_probability * edged_probability
+                    if split_probability <= 1e-12:
+                        continue
+                    modifier = damage_modifier + (DEADLY_BONUS_PCT if deadly_on else 0)
+                    raw_damage = (base_damage_from_strength(strength_effective) * through
+                                  * (weapon_damage / 10) * multiplier * (100 - case_armor) / 100
+                                  * (1 + modifier / 100) * deadeye_multiplier * part_multiplier
+                                  * extra_multiplier * (2.0 if edged_on else 1.0))
+                    cases.append((split_probability, round(raw_damage)))
         yield body_part, part_probability, cases
 
 
@@ -497,12 +520,15 @@ def build_damage_outcomes(player: Player, defender: Defender, weapon_damage: flo
                           puncture_chance: Optional[float] = None,
                           penetrate_bonus_pct: Optional[float] = None,
                           part_bonus_pct: Optional[dict] = None,
-                          extra_multiplier: float = 1.0) -> list[DamageOutcome]:
+                          extra_multiplier: float = 1.0,
+                          deadly_chance: Optional[float] = None,
+                          double_edged_chance: Optional[float] = None) -> list[DamageOutcome]:
     """Distinct damage values per hit and how likely each is (see _damage_cases for the rules)."""
     combined: dict[int, float] = {}
     for _part, part_probability, cases in _damage_cases(
             player, defender, weapon_damage, deadeye_damage_bonus, expose_crit_bonus,
-            weapon_damage_bonus, puncture_chance, penetrate_bonus_pct, part_bonus_pct, extra_multiplier):
+            weapon_damage_bonus, puncture_chance, penetrate_bonus_pct, part_bonus_pct, extra_multiplier,
+            deadly_chance, double_edged_chance):
         for case_probability, damage in cases:
             combined[damage] = combined.get(damage, 0.0) + part_probability * case_probability
     return [DamageOutcome(int(damage), probability)
@@ -520,7 +546,8 @@ def body_part_breakdown(player: Player, defender: Defender, weapon: Weapon) -> l
     for part, part_probability, cases in _damage_cases(
             attacker, defender, weapon.weapon_damage, weapon.deadeye_damage_bonus,
             weapon.expose_crit_bonus, damage_modifier, weapon.puncture_chance,
-            weapon.penetrate_bonus_pct, part_bonuses(weapon)):
+            weapon.penetrate_bonus_pct, part_bonuses(weapon), 1.0,
+            weapon.deadly_chance, weapon.double_edged_chance):
         expected = sum(probability * damage for probability, damage in cases)
         damages = [damage for _probability, damage in cases]
         rows.append((part, part_probability, expected, min(damages), max(damages)))
