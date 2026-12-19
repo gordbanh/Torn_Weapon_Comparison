@@ -5,6 +5,7 @@ All notable user-facing changes to the Torn Weapon Calculator are documented her
 ## Unreleased
 
 ### More weapon bonuses
+- **Optional permanent storage in Supabase**: when a `[supabase]` url and key are set in Streamlit's Secrets, calculated results are also saved to a `torn_results` table (create it with `supabase_setup.sql`) and loaded on every start, so they survive app rebuilds. Without it nothing changes. Setup steps are in the README.
 - **Results are saved across restarts**: calculated results are written to a local `.result_cache.json` (ignored by git) and reloaded when the app starts, so unchanged weapons are not recalculated. The sidebar's **Saved results** section downloads them as `torn_results.json`, loads such a file back in, or clears them. Results are tied to a model version (`MODEL_VERSION` in `torn_model.py`); a file from an older version is ignored.
 - **Clip size** is now a field on every firearm form (next to Damage and Accuracy) instead of being tucked under Firing details.
 - **Specialist** is selectable: its % is added to your Damage bonus % (like Powerful) and the weapon is limited to **a single clip**: no reloads and no spare clips (as if Clips were 1 for this weapon). When the clip runs out the fight switches to the baseline weapon, as for any weapon that runs out of ammo. Clip size itself stays editable.
