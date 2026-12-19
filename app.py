@@ -20,6 +20,7 @@ import pandas as pd
 import streamlit as st
 
 import body_map
+import result_cache
 import torn_model as tm
 import weapon_form
 
@@ -228,7 +229,8 @@ def parse_armor_sets(df: pd.DataFrame):
 
 @st.cache_resource
 def result_store() -> dict:
-    return {}
+    """Results shared by every session; starts from the file saved on disk by earlier runs."""
+    return result_cache.load()
 
 
 def run_batch(tasks: dict, parallel: bool, progress) -> dict:
@@ -258,6 +260,7 @@ def run_batch(tasks: dict, parallel: bool, progress) -> dict:
                         finish(futures[future], future.result())
                     except ValueError as error:
                         finish(futures[future], {"error": str(error)})
+            result_cache.save(store)
             return out
         except Exception:
             todo = {k: v for k, v in todo.items() if k not in out}  # fall back to sequential
@@ -267,6 +270,7 @@ def run_batch(tasks: dict, parallel: bool, progress) -> dict:
             finish(key, tm.run_combat_from_dicts(args))
         except ValueError as error:
             finish(key, {"error": str(error)})
+    result_cache.save(store)
     return out
 
 
@@ -406,7 +410,7 @@ if run_clicked:
             st.error(message)
 
         if tasks:
-            st.info("The first run takes roughly 15 seconds per weapon; unchanged weapons are cached after that.")
+            st.info("The first run takes roughly 15-25 seconds per firearm; unchanged weapons are cached after that.")
             progress = st.progress(0.0, text="Starting...")
             raw = run_batch(tasks, want_parallel, progress)
             progress.empty()
@@ -425,6 +429,8 @@ if run_clicked:
                         "Avg damage per hit": result["expected_damage_per_hit"],
                         "Direct damage per attack": result["direct_damage_per_attack"],
                         "Ammo depleted %": result["ammo_depletion_percent"],
+                        "Method": ("Exact" if result.get("standard_error") is None
+                                   else f"Simulated ±{result['standard_error']:.2f}"),
                     }
                     if is_benchmark:
                         benchmark_row = row
@@ -524,6 +530,10 @@ if saved and saved["rows"]:
             "With the benchmark switched off, the best weapon in the run scores 100 instead.\n"
             "- **Ammo depleted %**: chance a firearm runs dry first. After that the fallback weapon takes over, "
             "and the TTK already includes that. Melee weapons have unlimited ammo, so they show 0.\n"
+            "- **Method**: most weapons are solved exactly. A weapon with Assassinate, Focus, Frenzy, Cripple, Weaken, "
+            "Eviscerate, Rage or Fury depends on what has happened earlier in the fight, so it is simulated "
+            "(40,000 fights, fixed random seed so the number is repeatable); the ± is one standard error on its "
+            "expected TTK. Hit chance and Avg damage per hit are shown at the start of the fight.\n"
             "- **Direct damage per attack** ignores Bleed, so it understates Bleed weapons.")
 
     with st.expander("Per-hit damage breakdown"):
@@ -537,13 +547,9 @@ if saved and saved["rows"]:
         if selected is None:
             st.caption("That weapon is no longer in the table.")
         else:
-            outcomes = tm.build_damage_outcomes(
-                player, defender, selected.weapon_damage,
-                selected.deadeye_damage_bonus, selected.expose_crit_bonus,
-                selected.damage_bonus_pct, selected.puncture_chance,
-                selected.penetrate_bonus_pct)
+            outcomes = tm.weapon_damage_outcomes(player, defender, selected)
             breakdown = tm.body_part_breakdown(player, defender, selected)
-            hit_chance = tm.compute_hit_probability(player, defender, selected.weapon_accuracy)
+            hit_chance = tm.weapon_hit_probability(player, defender, selected)
             st.markdown("**Body-part view**")
             st.caption(
                 "For a hit that lands: the chance it strikes each body part, the average damage when it does, "
@@ -597,6 +603,26 @@ with st.sidebar:
                        mime="application/json")
     st.file_uploader("Settings file", type="json", key="settings_upload")
     st.button("Load settings", on_click=apply_uploaded_settings)
+    with st.expander("Saved results", expanded=False):
+        store = result_store()
+        st.caption(f"{len(store)} calculated results are saved, so unchanged weapons are not recalculated "
+                   "(also after the app restarts). Download them to keep a copy; upload one to restore it.")
+        st.download_button("Download saved results", result_cache.to_text(store),
+                           file_name="torn_results.json", mime="application/json", disabled=not store)
+        st.file_uploader("Results file", type="json", key="results_upload")
+        if st.button("Load results"):
+            upload = st.session_state.get("results_upload")
+            loaded = result_cache.from_text(upload.getvalue().decode("utf-8", "replace")) if upload else {}
+            if loaded:
+                store.update(loaded)
+                result_cache.save(store)
+                st.success(f"Loaded {len(loaded)} results.")
+            else:
+                st.error("That file is missing, damaged, or was saved by an older version of the model.")
+        if st.button("Clear saved results"):
+            store.clear()
+            result_cache.save(store)
+            st.rerun()
     message = st.session_state.get("settings_message")
     if message:
         getattr(st, message[0])(message[1])
