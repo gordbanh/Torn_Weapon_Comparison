@@ -537,13 +537,9 @@ if saved and saved["rows"]:
         if selected is None:
             st.caption("That weapon is no longer in the table.")
         else:
-            outcomes = tm.build_damage_outcomes(
-                player, defender, selected.weapon_damage,
-                selected.deadeye_damage_bonus, selected.expose_crit_bonus,
-                selected.damage_bonus_pct, selected.puncture_chance,
-                selected.penetrate_bonus_pct)
+            outcomes = tm.weapon_damage_outcomes(player, defender, selected)
             breakdown = tm.body_part_breakdown(player, defender, selected)
-            hit_chance = tm.compute_hit_probability(player, defender, selected.weapon_accuracy)
+            hit_chance = tm.weapon_hit_probability(player, defender, selected)
             st.markdown("**Body-part view**")
             st.caption(
                 "For a hit that lands: the chance it strikes each body part, the average damage when it does, "

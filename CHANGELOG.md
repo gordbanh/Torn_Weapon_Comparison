@@ -4,6 +4,15 @@ All notable user-facing changes to the Torn Weapon Calculator are documented her
 
 ## Unreleased
 
+### More weapon bonuses
+- **Clip size** is now a field on every firearm form (next to Damage and Accuracy) instead of being tucked under Firing details.
+- **Specialist** is selectable: its % is added to your Damage bonus % (like Powerful) and the weapon is limited to **a single clip**: no reloads and no spare clips (as if Clips were 1 for this weapon). When the clip runs out the fight switches to the baseline weapon, as for any weapon that runs out of ammo. Clip size itself stays editable.
+- **Achilles** (feet), **Crusher** (head), **Cupid** (heart), **Throttle** (throat) and **Roshambo** (groin) multiply the damage of hits on that body part by (1 + %). They are multiplicative with everything else (Deadeye, armor, damage bonuses) and show up in the body-part view.
+- **Quicken** adds its % to your Speed bonus % and **Empower** to your Strength bonus % while the weapon is used (additive with your own bonuses).
+- **Sure Shot**: its % is the chance a shot is a guaranteed hit, so hit chance becomes `p + (1 - p) * chance`.
+- **Berserk** adds its % to damage and lowers accuracy by half of it (accuracy points). **Grace** adds its % to accuracy points and lowers damage by half of it (additive damage %).
+- Not calculated yet (still dictionary only): Assassinate, Focus, Frenzy, Cripple, Weaken, Eviscerate, Slow, Wither, Paralyze, Disarm, Rage, Fury. They need streak / stack / first-turn state in the fight solver. Stun and Suppress are skipped for now.
+
 ### Weapon forms and bonus dictionary
 - Replaced the Weapons table with **one form per weapon**: choose a **Base weapon**, enter **Damage** and **Accuracy**, then choose **Bonus 1** and/or **Bonus 2** from dropdowns and enter each bonus's **%**. The old per-bonus columns (Bleed %, Deadeye %, Expose %, Damage bonus %, Puncture %, Penetrate %) are gone; each is now a dropdown choice.
 - The Bonus dropdowns list the bonuses the calculation uses today: **Bleed, Deadeye, Expose, Penetrate, Powerful, Puncture**. Powerful feeds the weapon Damage bonus % (it adds to your own Damage bonus %). Specialist is in the dictionary but not selectable yet, because its single-clip limit is not modelled.

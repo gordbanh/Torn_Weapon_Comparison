@@ -123,6 +123,19 @@ class Weapon:
     puncture_chance: Optional[float] = None        # % chance per hit to ignore armor completely
     penetrate_bonus_pct: Optional[float] = None    # extra armor penetration %, added to the player's
     weapon_type: str = "Firearm"                   # "Firearm" or "Melee" (melee: one attack per turn, no ammo)
+    # Body-part damage bonuses (+%, multiplicative with everything else, that body part only)
+    achilles_foot_pct: Optional[float] = None
+    crusher_head_pct: Optional[float] = None
+    cupid_heart_pct: Optional[float] = None
+    throttle_throat_pct: Optional[float] = None
+    roshambo_groin_pct: Optional[float] = None
+    # Attacker stat bonuses while this weapon is used (+%, additive with the player's own bonus)
+    quicken_speed_pct: Optional[float] = None
+    empower_strength_pct: Optional[float] = None
+    sure_shot_chance: Optional[float] = None       # % chance a shot is a guaranteed hit
+    berserk_pct: Optional[float] = None            # +% damage, accuracy -half of it (points)
+    grace_pct: Optional[float] = None              # +accuracy (points), damage -half of it (%)
+    single_clip: bool = False                      # Specialist: the weapon gets one clip and never reloads
 
     def key(self) -> dict:
         """Everything that affects the result (the name does not)."""
@@ -281,6 +294,12 @@ def validate(player: Player, defender: Defender, weapon: Weapon,
         raise ValueError(f"{weapon.name}: penetrate cannot be negative.")
     if weapon.puncture_chance is not None and not 0 <= weapon.puncture_chance <= 100:
         raise ValueError(f"{weapon.name}: puncture chance must be between 0 and 100.")
+    if weapon.sure_shot_chance is not None and not 0 <= weapon.sure_shot_chance <= 100:
+        raise ValueError(f"{weapon.name}: Sure Shot chance must be between 0 and 100.")
+    for field in (*PART_BONUS_FIELDS.values(), "quicken_speed_pct", "empower_strength_pct",
+                  "berserk_pct", "grace_pct"):
+        if (getattr(weapon, field) or 0) < 0:
+            raise ValueError(f"{weapon.name}: {field.split('_')[0]} cannot be negative.")
 
 
 # ---------------------------------------------------------------------------
@@ -329,12 +348,63 @@ def compute_hit_probability(player: Player, defender: Defender, weapon_accuracy:
     return min(100.0, max(0.0, hit)) / 100
 
 
+# Which body parts each part-damage bonus applies to (left/right variants share a bonus).
+PART_BONUS_FIELDS = {
+    "foot": "achilles_foot_pct", "head": "crusher_head_pct", "heart": "cupid_heart_pct",
+    "throat": "throttle_throat_pct", "groin": "roshambo_groin_pct",
+}
+
+
+def part_bonuses(weapon: "Weapon") -> dict:
+    """{'foot': 50.0, ...} for the part-damage bonuses the weapon has."""
+    return {part: getattr(weapon, field) for part, field in PART_BONUS_FIELDS.items()
+            if getattr(weapon, field)}
+
+
+def weapon_effects(player: Player, weapon: "Weapon"):
+    """Fold the weapon's stat-type bonuses into the attacker.
+
+    Returns (player while using this weapon, weapon accuracy, weapon damage modifier %).
+    Quicken / Empower add to the player's speed / strength bonus %. Berserk: +x% damage and -x/2
+    accuracy points. Grace: +x accuracy points and -x/2 % damage (all additive). Specialist (single_clip)
+    limits the weapon to one clip."""
+    quicken, empower = weapon.quicken_speed_pct or 0, weapon.empower_strength_pct or 0
+    berserk, grace = weapon.berserk_pct or 0, weapon.grace_pct or 0
+    changes = {}
+    if quicken:
+        changes["speed_bonus_pct"] = player.speed_bonus_pct + quicken
+    if empower:
+        changes["strength_bonus_pct"] = player.strength_bonus_pct + empower
+    if weapon.single_clip and not is_melee(weapon):
+        changes["clip_count"] = 1
+    attacker = replace(player, **changes) if changes else player
+    accuracy = weapon.weapon_accuracy - berserk / 2 + grace
+    damage_modifier = (weapon.damage_bonus_pct or 0) + berserk - grace / 2
+    return attacker, accuracy, damage_modifier
+
+
+def weapon_hit_probability(player: Player, defender: Defender, weapon: "Weapon") -> float:
+    """Chance an attack hits, including the weapon's stat bonuses and Sure Shot."""
+    attacker, accuracy, _ = weapon_effects(player, weapon)
+    hit = compute_hit_probability(attacker, defender, accuracy)
+    sure = min(1.0, max(0.0, (weapon.sure_shot_chance or 0) / 100))
+    return hit + (1 - hit) * sure
+
+
+def weapon_damage_outcomes(player: Player, defender: Defender, weapon: "Weapon") -> list:
+    attacker, _accuracy, damage_modifier = weapon_effects(player, weapon)
+    return build_damage_outcomes(
+        attacker, defender, weapon.weapon_damage, weapon.deadeye_damage_bonus, weapon.expose_crit_bonus,
+        damage_modifier, weapon.puncture_chance, weapon.penetrate_bonus_pct, part_bonuses(weapon))
+
+
 def _damage_cases(player: Player, defender: Defender, weapon_damage: float,
                   deadeye_damage_bonus: Optional[float],
                   expose_crit_bonus: Optional[float],
                   weapon_damage_bonus: Optional[float] = None,
                   puncture_chance: Optional[float] = None,
-                  penetrate_bonus_pct: Optional[float] = None):
+                  penetrate_bonus_pct: Optional[float] = None,
+                  part_bonus_pct: Optional[dict] = None):
     """For each body part, yield (body part, chance a landed hit strikes it, damage cases).
 
     `damage cases` is a list of (probability within that part, rounded damage): one case when the part
@@ -368,6 +438,9 @@ def _damage_cases(player: Player, defender: Defender, weapon_damage: float,
                            + (player.throat_damage_pct if body_part == "throat" else 0))
         # Deadeye multiplies the critical damage multiplier (head, throat, heart only).
         deadeye_multiplier = (1 + deadeye / 100) if is_critical else 1.0
+        # Achilles / Crusher / Cupid / Throttle / Roshambo: multiplicative, that body part only.
+        part_key = body_part.replace("left ", "").replace("right ", "")
+        part_multiplier = 1 + ((part_bonus_pct or {}).get(part_key) or 0) / 100
         # Coverage: chance the hit lands on armor at all. Puncture: chance to ignore armor
         # completely. A hit is armored only if it is covered AND not punctured; the armor
         # that applies is then reduced by penetration. Otherwise no armor applies.
@@ -379,7 +452,7 @@ def _damage_cases(player: Player, defender: Defender, weapon_damage: float,
                 continue
             raw_damage = (base_damage_from_strength(strength_effective) * through
                           * (weapon_damage / 10) * multiplier * (100 - case_armor) / 100
-                          * (1 + damage_modifier / 100) * deadeye_multiplier)
+                          * (1 + damage_modifier / 100) * deadeye_multiplier * part_multiplier)
             cases.append((case_probability, round(raw_damage)))
         yield body_part, part_probability, cases
 
@@ -389,12 +462,13 @@ def build_damage_outcomes(player: Player, defender: Defender, weapon_damage: flo
                           expose_crit_bonus: Optional[float],
                           weapon_damage_bonus: Optional[float] = None,
                           puncture_chance: Optional[float] = None,
-                          penetrate_bonus_pct: Optional[float] = None) -> list[DamageOutcome]:
+                          penetrate_bonus_pct: Optional[float] = None,
+                          part_bonus_pct: Optional[dict] = None) -> list[DamageOutcome]:
     """Distinct damage values per hit and how likely each is (see _damage_cases for the rules)."""
     combined: dict[int, float] = {}
     for _part, part_probability, cases in _damage_cases(
             player, defender, weapon_damage, deadeye_damage_bonus, expose_crit_bonus,
-            weapon_damage_bonus, puncture_chance, penetrate_bonus_pct):
+            weapon_damage_bonus, puncture_chance, penetrate_bonus_pct, part_bonus_pct):
         for case_probability, damage in cases:
             combined[damage] = combined.get(damage, 0.0) + part_probability * case_probability
     return [DamageOutcome(int(damage), probability)
@@ -408,10 +482,11 @@ def body_part_breakdown(player: Player, defender: Defender, weapon: Weapon) -> l
     weighted average of `expected_damage` equals the weapon's expected damage per hit. Bleed is not
     included (it is a separate effect over later turns). Parts are returned in BODY_PARTS order."""
     rows = []
+    attacker, _accuracy, damage_modifier = weapon_effects(player, weapon)
     for part, part_probability, cases in _damage_cases(
-            player, defender, weapon.weapon_damage, weapon.deadeye_damage_bonus,
-            weapon.expose_crit_bonus, weapon.damage_bonus_pct, weapon.puncture_chance,
-            weapon.penetrate_bonus_pct):
+            attacker, defender, weapon.weapon_damage, weapon.deadeye_damage_bonus,
+            weapon.expose_crit_bonus, damage_modifier, weapon.puncture_chance,
+            weapon.penetrate_bonus_pct, part_bonuses(weapon)):
         expected = sum(probability * damage for probability, damage in cases)
         damages = [damage for _probability, damage in cases]
         rows.append((part, part_probability, expected, min(damages), max(damages)))
@@ -744,11 +819,9 @@ def run_combat(player: Player, defender: Defender, weapon: Weapon,
     the ammo runs out; it roughly halves the run time."""
     validate(player, defender, weapon, fallback)
 
-    damage_outcomes = build_damage_outcomes(
-        player, defender, weapon.weapon_damage,
-        weapon.deadeye_damage_bonus, weapon.expose_crit_bonus, weapon.damage_bonus_pct,
-        weapon.puncture_chance, weapon.penetrate_bonus_pct)
-    hit_probability_value = compute_hit_probability(player, defender, weapon.weapon_accuracy)
+    damage_outcomes = weapon_damage_outcomes(player, defender, weapon)
+    hit_probability_value = weapon_hit_probability(player, defender, weapon)
+    attacker, _accuracy, _modifier = weapon_effects(player, weapon)
     expected_damage = sum(o.damage * o.probability for o in damage_outcomes)
 
     if hit_probability_value <= 0:
@@ -770,14 +843,14 @@ def run_combat(player: Player, defender: Defender, weapon: Weapon,
             direct_damage_per_attack=expected_damage * hit_probability_value,
         )
 
-    ammo_outcomes = build_ammo_outcomes(player, weapon.rate_of_fire_min, weapon.rate_of_fire_max)
+    ammo_outcomes = build_ammo_outcomes(attacker, weapon.rate_of_fire_min, weapon.rate_of_fire_max)
 
     # Run with the fallback swap at the depleted rank: every fight kills.
     fallback_column = solve_fallback_column(player, defender, damage_outcomes, fallback)
     fallback_kill_rows = np.ones((defender.life, fallback_column.shape[1]), dtype=np.float32)
     fallback_sum_rows = fallback_kill_rows + fallback_column[1:]
     expected_turns, _ = solve_kill_time(
-        player, defender, damage_outcomes, ammo_outcomes, hit_probability_value,
+        attacker, defender, damage_outcomes, ammo_outcomes, hit_probability_value,
         bleed_probability, weapon.clip_size,
         depleted_rows=(fallback_kill_rows, fallback_sum_rows))
 
@@ -786,7 +859,7 @@ def run_combat(player: Player, defender: Defender, weapon: Weapon,
         # Run with the depleted rank absorbing: the start kill probability is
         # the chance the fight never depletes.
         _, kill_without_depletion = solve_kill_time(
-            player, defender, damage_outcomes, ammo_outcomes, hit_probability_value,
+            attacker, defender, damage_outcomes, ammo_outcomes, hit_probability_value,
             bleed_probability, weapon.clip_size)
         depletion_percent = (1.0 - kill_without_depletion) * 100.0
 

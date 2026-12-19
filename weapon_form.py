@@ -20,7 +20,10 @@ import weapon_bonuses as wb
 from weapon_presets import WEAPON_PRESETS
 
 # Bonuses whose percent is a chance or share, so it cannot be above 100.
-CHANCE_BONUSES = {"Bleed", "Puncture", "Penetrate"}
+CHANCE_BONUSES = {"Bleed", "Puncture", "Penetrate", "Sure Shot"}
+
+# Bonuses that limit the weapon to a single clip (no reloads).
+SINGLE_CLIP_BONUSES = {"Specialist"}
 
 RECORD_KEYS = [
     "weapon_type", "base_weapon", "name", "weapon_damage", "weapon_accuracy",
@@ -135,6 +138,8 @@ def parse_weapons(records: list[dict]):
             bonus = wb.lookup(_clean(record.get(f"bonus_{slot}")))
             if bonus is not None:
                 fields[bonus.field] = fields.get(bonus.field, 0.0) + float(record[f"bonus_{slot}_pct"])
+                if bonus.name in SINGLE_CLIP_BONUSES and not melee:
+                    fields["single_clip"] = True
 
         name = label
         seen[name] = seen.get(name, 0) + 1
@@ -303,10 +308,13 @@ def _render_card(number: int, row_id: int) -> None:
                           args=(row_id,), help="Remove this weapon", width="stretch")
 
         if firearm:
-            base_col, damage_col, accuracy_col = st.columns([3, 1.4, 1.4])
+            base_col, damage_col, accuracy_col, clip_col = st.columns([3, 1.4, 1.4, 1.2])
             base_col.selectbox("Base weapon", list(WEAPON_PRESETS), index=None, key=key("base_weapon"),
                                placeholder="Select a base weapon",
                                help="Fills in the rate of fire and clip size. Type to search.")
+            clip_col.number_input("Clip size", value=None, min_value=1, step=1, format="%d",
+                                  key=key("clip_size"),
+                                  help="Rounds per clip. Filled in from the base weapon; edit to override.")
         else:
             damage_col, accuracy_col = st.columns(2)
         damage_col.number_input("Damage", value=None, min_value=0.1, step=0.1, format="%.2f",
@@ -334,6 +342,9 @@ def _render_card(number: int, row_id: int) -> None:
             st.caption("Weapon bonus dictionary")
             st.table(_dictionary_frame(chosen))
             st.caption("Weapon types: " + _type_legend(chosen))
+        if firearm and any(b.name in SINGLE_CLIP_BONUSES for b in chosen):
+            st.caption(":blue[Specialist: this weapon gets a single clip, so it never reloads and the fight "
+                       "switches to the baseline weapon once the clip is empty.]")
         for message in bonus_problems(record):
             st.caption(f":red[{message}.]")
         for message in range_notes(record):
@@ -345,13 +356,11 @@ def _render_card(number: int, row_id: int) -> None:
         if firearm:
             with st.expander("Firing details", expanded=False):
                 st.caption("Filled in from the base weapon. Edit to override.")
-                rof_min_col, rof_max_col, clip_col = st.columns(3)
+                rof_min_col, rof_max_col = st.columns(2)
                 rof_min_col.number_input("RoF min", value=None, min_value=1, step=1, format="%d",
                                          key=key("rate_of_fire_min"))
                 rof_max_col.number_input("RoF max", value=None, min_value=1, step=1, format="%d",
                                          key=key("rate_of_fire_max"))
-                clip_col.number_input("Clip size", value=None, min_value=1, step=1, format="%d",
-                                      key=key("clip_size"))
 
 
 def render_forms(starting_cards: int = 2) -> None:
