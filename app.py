@@ -20,6 +20,7 @@ import pandas as pd
 import streamlit as st
 
 import body_map
+import result_cache
 import torn_model as tm
 import weapon_form
 
@@ -228,7 +229,8 @@ def parse_armor_sets(df: pd.DataFrame):
 
 @st.cache_resource
 def result_store() -> dict:
-    return {}
+    """Results shared by every session; starts from the file saved on disk by earlier runs."""
+    return result_cache.load()
 
 
 def run_batch(tasks: dict, parallel: bool, progress) -> dict:
@@ -258,6 +260,7 @@ def run_batch(tasks: dict, parallel: bool, progress) -> dict:
                         finish(futures[future], future.result())
                     except ValueError as error:
                         finish(futures[future], {"error": str(error)})
+            result_cache.save(store)
             return out
         except Exception:
             todo = {k: v for k, v in todo.items() if k not in out}  # fall back to sequential
@@ -267,6 +270,7 @@ def run_batch(tasks: dict, parallel: bool, progress) -> dict:
             finish(key, tm.run_combat_from_dicts(args))
         except ValueError as error:
             finish(key, {"error": str(error)})
+    result_cache.save(store)
     return out
 
 
@@ -599,6 +603,26 @@ with st.sidebar:
                        mime="application/json")
     st.file_uploader("Settings file", type="json", key="settings_upload")
     st.button("Load settings", on_click=apply_uploaded_settings)
+    with st.expander("Saved results", expanded=False):
+        store = result_store()
+        st.caption(f"{len(store)} calculated results are saved, so unchanged weapons are not recalculated "
+                   "(also after the app restarts). Download them to keep a copy; upload one to restore it.")
+        st.download_button("Download saved results", result_cache.to_text(store),
+                           file_name="torn_results.json", mime="application/json", disabled=not store)
+        st.file_uploader("Results file", type="json", key="results_upload")
+        if st.button("Load results"):
+            upload = st.session_state.get("results_upload")
+            loaded = result_cache.from_text(upload.getvalue().decode("utf-8", "replace")) if upload else {}
+            if loaded:
+                store.update(loaded)
+                result_cache.save(store)
+                st.success(f"Loaded {len(loaded)} results.")
+            else:
+                st.error("That file is missing, damaged, or was saved by an older version of the model.")
+        if st.button("Clear saved results"):
+            store.clear()
+            result_cache.save(store)
+            st.rerun()
     message = st.session_state.get("settings_message")
     if message:
         getattr(st, message[0])(message[1])

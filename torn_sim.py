@@ -8,9 +8,10 @@ once the ammo is gone, Bleed ticks). With a fixed random seed the same weapon al
 The result carries a standard error so you can see how much the simulation can move.
 
 Rules (see also the README):
-- Hit chance with a streak: the accuracy value (weapon accuracy + your accuracy bonus) is multiplied by
-  (1 + Focus%) per successive miss and (1 + Frenzy%) per successive hit, then goes through the usual hit chance
-  formula. Frenzy also multiplies damage by (1 + Frenzy%) per successive hit. Streaks are capped at 60.
+- Frenzy: the accuracy value (weapon accuracy + your accuracy bonus) is multiplied by (1 + Frenzy%) per
+  successive hit before the usual hit chance formula, and damage by the same factor. Focus: the final hit chance
+  is multiplied by (1 + Focus%) per successive miss (capped at 100%). Sure Shot is applied last. Streaks are capped
+  at 25, the longest a fight can last.
 - Assassinate adds its % to the weapon's damage bonus on the first attack of the fight only.
 - Cripple / Weaken: on a hit that does damage, chance to add a stack (max 3). Each stack takes 25% off the
   defender's Dexterity / Defense for the rest of the fight. Eviscerate: the first damaging hit makes the
@@ -29,7 +30,7 @@ import torn_model as tm
 
 SIMULATION_TRIALS = 40_000
 SIMULATION_SEED = 20240601
-STREAK_CAP = 60
+STREAK_CAP = 25      # a fight lasts at most 25 turns, so no streak can pass that
 STACK_MAX = 3
 STACK_STEP = 0.25
 MAX_TURNS = 20_000
@@ -81,7 +82,8 @@ def simulate_kill_time(player: tm.Player, defender: tm.Defender, weapon: tm.Weap
                     hit_table[n, k, c] = hit_table[n, k, 0]
                     continue
                 base = tm.compute_hit_probability(attacker, defender_with(c, 0), accuracy,
-                                                  (1 + frenzy) ** n * (1 + focus) ** k)
+                                                  (1 + frenzy) ** n)
+                base = min(1.0, base * (1 + focus) ** k)          # Focus scales the final hit chance
                 hit_table[n, k, c] = base + (1 - base) * sure
 
     damage_tables = {}

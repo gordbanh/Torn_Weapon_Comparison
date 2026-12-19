@@ -154,6 +154,9 @@ class Weapon:
         return data
 
 
+# Bump this whenever a change to the model can change results; saved results from another version are dropped.
+MODEL_VERSION = "2026-12-19.1"
+
 STATEFUL_FIELDS = ("assassinate_pct", "focus_pct", "frenzy_pct", "cripple_chance", "weaken_chance",
                    "eviscerate_pct", "rage_chance", "fury_chance")
 
