@@ -5,6 +5,7 @@ All notable user-facing changes to the Torn Weapon Calculator are documented her
 ## Unreleased
 
 ### More weapon bonuses
+- **Melee base weapons**: a Melee form now has a Base weapon dropdown with 69 melee weapons (Axe to Yasukuni Sword). It only names the weapon (the automatic name becomes e.g. `Katana Frenzy 8%`): melee weapons have no rate of fire or clip size, and no base damage or accuracy is filled in, so you still enter those. Switching a card between Firearm and Melee remembers the base weapon you picked for each type.
 - **Optional permanent storage in Supabase**: when a `[supabase]` url and key are set in Streamlit's Secrets, calculated results are also saved to a `torn_results` table (create it with `supabase_setup.sql`) and loaded on every start, so they survive app rebuilds. Without it nothing changes. Setup steps are in the README.
 - **Results are saved across restarts**: calculated results are written to a local `.result_cache.json` (ignored by git) and reloaded when the app starts, so unchanged weapons are not recalculated. The sidebar's **Saved results** section downloads them as `torn_results.json`, loads such a file back in, or clears them. Results are tied to a model version (`MODEL_VERSION` in `torn_model.py`); a file from an older version is ignored.
 - **Clip size** is now a field on every firearm form (next to Damage and Accuracy) instead of being tucked under Firing details.
