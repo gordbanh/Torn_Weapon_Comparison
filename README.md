@@ -12,7 +12,7 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
 - `torn_model.py` - the model. `run_combat(player, defender, weapon)` is a pure function.
   Inputs are the `Player`, `Defender` and `Weapon` dataclasses. `python torn_model.py`
   prints the default comparison table.
-- `weapon_presets.py` - default rate of fire and clip size for 82 Torn weapons, used by the Base weapon
+- `weapon_presets.py` - default rate of fire and clip size for 82 Torn firearms plus a list of 69 melee weapon names, used by the Base weapon
   dropdown. Edit or add rows here to change the presets.
 - `body_map.py` - draws the body-part diagram used in the Per-hit damage breakdown (an SVG string, no Streamlit needed).
 - `weapon_form.py` - the Weapons section: one form per weapon (Base weapon, Damage, Accuracy, Bonus 1 and 2, automatic name),

@@ -17,7 +17,7 @@ import streamlit as st
 
 import torn_model as tm
 import weapon_bonuses as wb
-from weapon_presets import WEAPON_PRESETS
+from weapon_presets import MELEE_WEAPONS, WEAPON_PRESETS
 
 # Bonuses whose percent is a chance or share, so it cannot be above 100.
 CHANCE_BONUSES = {"Bleed", "Puncture", "Penetrate", "Sure Shot", "Cripple", "Weaken", "Rage", "Fury",
@@ -62,6 +62,10 @@ def _clean(value):
     return value
 
 
+def base_weapon_options(weapon_type) -> list[str]:
+    return list(MELEE_WEAPONS) if weapon_type == tm.MELEE else list(WEAPON_PRESETS)
+
+
 def blank_record() -> dict:
     record = {key: None for key in RECORD_KEYS}
     record["weapon_type"] = tm.FIREARM
@@ -76,7 +80,7 @@ def is_blank(record: dict) -> bool:
 
 
 def automatic_name(record: dict) -> str:
-    base = record.get("base_weapon") if record.get("weapon_type") != tm.MELEE else "Melee"
+    base = record.get("base_weapon") or ("Melee" if record.get("weapon_type") == tm.MELEE else None)
     return wb.auto_name(base, [(record.get("bonus_1"), record.get("bonus_1_pct")),
                                (record.get("bonus_2"), record.get("bonus_2_pct"))])
 
@@ -155,10 +159,12 @@ def parse_weapons(records: list[dict]):
         if seen[name] > 1:
             name = f"{name} ({seen[name]})"
         base = _clean(record.get("base_weapon"))
+        if melee and base not in MELEE_WEAPONS:
+            base = None            # a firearm name left over from before the type was switched
         # Melee ignores rate of fire and clip; keep the defaults so identical melee rows share a cached result.
         firing = {} if melee else {key: int(record[key]) for key in INT_KEYS}
         weapons.append(tm.Weapon(
-            name=name, weapon_type=weapon_type, base_weapon=None if melee else base,
+            name=name, weapon_type=weapon_type, base_weapon=base,
             weapon_damage=float(record["weapon_damage"]), weapon_accuracy=float(record["weapon_accuracy"]),
             **firing, **fields))
     return weapons, errors
@@ -175,7 +181,7 @@ def migrate_records(raw: list[dict]):
         record["name"] = record["name"] or ""
         if record["weapon_type"] not in tm.WEAPON_TYPES:
             record["weapon_type"] = tm.FIREARM
-        if record["base_weapon"] not in WEAPON_PRESETS:
+        if record["base_weapon"] not in base_weapon_options(record["weapon_type"]):
             record["base_weapon"] = None
         for key in INT_KEYS:
             if record[key] is not None:
@@ -283,16 +289,20 @@ def _render_card(number: int, row_id: int) -> None:
     weapon_type = ss[key("weapon_type")]
     firearm = weapon_type != tm.MELEE
 
-    # A Melee card does not draw the Base weapon dropdown, and Streamlit forgets widgets that are not drawn, so
-    # remember the choice and bring it back if the card returns to Firearm.
-    if firearm and ss.get(key("base_weapon")) is None and ss.get(key("_type_prev")) == tm.MELEE:
-        ss[key("base_weapon")] = ss.get(key("_base_keep"))
-    # Fill the firing details when a base weapon is picked (or the row returns to Firearm).
+    # Firearms and melee weapons have different Base weapon lists. When the type is switched, bring back the
+    # base weapon last chosen for that type (or none), so a stale name from the other list is never shown.
+    options = base_weapon_options(weapon_type)
+    previous_type = ss.get(key("_type_prev"))
+    if previous_type is not None and previous_type != weapon_type:
+        ss[key("base_weapon")] = ss.get(key("_keep_" + weapon_type))
+    elif ss.get(key("base_weapon")) not in options:
+        ss[key("base_weapon")] = None
     base = ss.get(key("base_weapon"))
-    if firearm and base is not None:
-        ss[key("_base_keep")] = base
+    if base is not None:
+        ss[key("_keep_" + weapon_type)] = base
+    # Fill the firing details when a firearm base weapon is picked (or the row returns to Firearm).
     if firearm and base in WEAPON_PRESETS and (
-            base != ss.get(key("_base_prev")) or ss.get(key("_type_prev")) == tm.MELEE):
+            base != ss.get(key("_base_prev")) or previous_type == tm.MELEE):
         rof_min, rof_max, clip_size, _ammo = WEAPON_PRESETS[base]
         ss[key("rate_of_fire_min")], ss[key("rate_of_fire_max")], ss[key("clip_size")] = rof_min, rof_max, clip_size
     ss[key("_base_prev")], ss[key("_type_prev")] = base, weapon_type
@@ -310,7 +320,7 @@ def _render_card(number: int, row_id: int) -> None:
         type_col.radio("Type", list(tm.WEAPON_TYPES), key=key("weapon_type"), horizontal=True,
                        label_visibility="collapsed",
                        help="Firearm uses rate of fire, clip size and reloads. Melee attacks once per turn with "
-                            "unlimited ammo, so it has no base weapon, rate of fire or clip.")
+                            "unlimited ammo, so it has no rate of fire or clip.")
         copy_col.button("Copy", key=key("copy"), icon=":material/content_copy:", on_click=duplicate_row,
                         args=(row_id,), help="Duplicate this weapon", width="stretch")
         remove_col.button("Remove", key=key("remove"), icon=":material/delete:", on_click=remove_row,
@@ -318,14 +328,18 @@ def _render_card(number: int, row_id: int) -> None:
 
         if firearm:
             base_col, damage_col, accuracy_col, clip_col = st.columns([3, 1.4, 1.4, 1.2])
-            base_col.selectbox("Base weapon", list(WEAPON_PRESETS), index=None, key=key("base_weapon"),
+            base_col.selectbox("Base weapon", options, index=None, key=key("base_weapon"),
                                placeholder="Select a base weapon",
                                help="Fills in the rate of fire and clip size. Type to search.")
             clip_col.number_input("Clip size", value=None, min_value=1, step=1, format="%d",
                                   key=key("clip_size"),
                                   help="Rounds per clip. Filled in from the base weapon; edit to override.")
         else:
-            damage_col, accuracy_col = st.columns(2)
+            base_col, damage_col, accuracy_col = st.columns([3, 1.4, 1.4])
+            base_col.selectbox("Base weapon", options, index=None, key=key("base_weapon"),
+                               placeholder="Select a melee weapon",
+                               help="Only names the weapon. Melee weapons have no rate of fire or clip size; "
+                                    "enter the damage and accuracy yourself. Type to search.")
         damage_col.number_input("Damage", value=None, min_value=0.1, step=0.1, format="%.2f",
                                 placeholder="e.g. 70.50", key=key("weapon_damage"))
         accuracy_col.number_input("Accuracy", value=None, min_value=0.0, step=0.1, format="%.2f",
