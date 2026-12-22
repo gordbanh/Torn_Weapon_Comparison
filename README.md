@@ -17,6 +17,7 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
 - `body_map.py` - draws the body-part diagram used in the Per-hit damage breakdown (an SVG string, no Streamlit needed).
 - `weapon_form.py` - the Weapons section: one form per weapon (Base weapon, Damage, Accuracy, Bonus 1 and 2, automatic name),
   plus the code that turns the forms into `Weapon` objects and loads older settings files.
+- `app_data.py`, `history_view.py` - presets and calculation history (local file plus Supabase) and the History tab.
 - `torn_sim.py` - the fight simulator used for weapons with streak, stack, first-turn or extra-action bonuses (rules in its docstring).
 - `weapon_bonuses.py` - the weapon bonus dictionary (all 52 bonuses from the spreadsheet) and which of them the
   calculation uses.
@@ -71,7 +72,8 @@ Results are always kept in a local `.result_cache.json`, which Streamlit Communi
 rebuilt. To keep them for good, connect a free Supabase project:
 
 1. In Supabase open **SQL Editor**, paste the contents of `supabase_setup.sql` and run it once. It creates the
-   `torn_results` table and locks it so only the secret key can use it.
+   `torn_results` table (cached results) and the `torn_store` table (presets and history) and locks both so only
+   the secret key can use them. If you ran an earlier version of the file, run it again: it only adds what is missing.
 2. In Streamlit Community Cloud open the app, **Settings > Secrets**, and paste (with your own values, from the
    Supabase **Project Settings > API Keys** page; use the **secret** key, never commit it to GitHub):
 

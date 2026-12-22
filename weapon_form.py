@@ -119,9 +119,11 @@ def range_notes(record: dict) -> list[str]:
     return notes
 
 
-def parse_weapons(records: list[dict]):
-    """Turn the forms into Weapon objects. Returns (weapons, errors); untouched cards are skipped."""
-    weapons, errors, seen = [], [], {}
+def parse_weapons(records: list[dict], with_records: bool = False):
+    """Turn the forms into Weapon objects. Returns (weapons, errors); untouched cards are skipped.
+
+    With with_records=True returns (weapons, errors, records) where records[i] is the form record of weapons[i]."""
+    weapons, errors, seen, used = [], [], {}, []
     for index, record in enumerate(records):
         if is_blank(record):
             continue
@@ -167,7 +169,8 @@ def parse_weapons(records: list[dict]):
             name=name, weapon_type=weapon_type, base_weapon=base,
             weapon_damage=float(record["weapon_damage"]), weapon_accuracy=float(record["weapon_accuracy"]),
             **firing, **fields))
-    return weapons, errors
+        used.append(record)
+    return (weapons, errors, used) if with_records else (weapons, errors)
 
 
 def migrate_records(raw: list[dict]):

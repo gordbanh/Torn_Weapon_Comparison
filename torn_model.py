@@ -199,7 +199,6 @@ DEFAULT_ARMOR_SETS = [
              head_coverage_pct=27.13, throat_coverage_pct=88.81, heart_coverage_pct=100, chest_coverage_pct=100, stomach_coverage_pct=100, groin_coverage_pct=100, arm_coverage_pct=100, hand_coverage_pct=100, leg_coverage_pct=100, foot_coverage_pct=100),
     ArmorSet("EOD", body_armor=57.5, head_armor=57.5,
              head_coverage_pct=100, throat_coverage_pct=100, heart_coverage_pct=100, chest_coverage_pct=100, stomach_coverage_pct=100, groin_coverage_pct=100, arm_coverage_pct=100, hand_coverage_pct=100, leg_coverage_pct=100, foot_coverage_pct=100),
-    ArmorSet("Default (body 52 / head 40)", 52, 40, **uniform_coverage(100)),   # the original notebook setup
     ArmorSet("No armor", 0, 0, **uniform_coverage(0)),
 ]
 
