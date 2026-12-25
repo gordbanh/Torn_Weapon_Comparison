@@ -34,6 +34,39 @@ def _frame(bonuses) -> pd.DataFrame:
     } for b in bonuses])
 
 
+BUNKER_BUCKS_COLUMNS = ["Yellow", "Orange", "Orange (x2)", "Red", "Red (x2)"]
+BUNKER_BUCKS = [
+    ("Small (Pistol/SMG)", 4, 12, 18, 36, 54),
+    ("Melee (Clubbing/Piercing/Slashing)", 6, 18, 27, 54, 81),
+    ("Medium (Shotgun/Rifle)", 10, 30, 45, 90, 135),
+    ("Heavy (Machine Gun/Artillery)", 14, 42, 63, 126, 189),
+    ("Armor", 12, 36, None, 108, None),
+]
+# Column colours: (light theme background, dark theme friendly text stays readable on all of them)
+BUNKER_BUCKS_COLORS = {
+    "Yellow": "rgba(250, 204, 21, 0.45)",
+    "Orange": "rgba(249, 115, 22, 0.40)",
+    "Orange (x2)": "rgba(234, 88, 12, 0.62)",
+    "Red": "rgba(239, 68, 68, 0.42)",
+    "Red (x2)": "rgba(185, 28, 28, 0.66)",
+}
+
+
+def bunker_bucks_frame() -> pd.DataFrame:
+    return pd.DataFrame(BUNKER_BUCKS, columns=["Item Type"] + BUNKER_BUCKS_COLUMNS)
+
+
+def render_bunker_bucks() -> None:
+    st.subheader("Bunker Bucks Table")
+    st.caption("Bunker Bucks for each item type, by bonus colour. (x2) is the double-bonus value.")
+    frame = bunker_bucks_frame()
+    styled = (frame.style
+              .apply(lambda column: [f"background-color: {BUNKER_BUCKS_COLORS[column.name]};"] * len(column),
+                     subset=BUNKER_BUCKS_COLUMNS)
+              .format({c: lambda v: "N/A" if pd.isna(v) else f"{int(v)}" for c in BUNKER_BUCKS_COLUMNS}))
+    st.dataframe(styled, hide_index=True, width="stretch")
+
+
 def render() -> None:
     st.subheader("Weapon bonus dictionary")
     st.caption("Look up any weapon bonus. Narrow the list with the dropdowns, or type part of a name or "
@@ -70,6 +103,8 @@ def render() -> None:
 
     if shown.empty:
         st.info("No bonus matches those filters.")
+        st.divider()
+        render_bunker_bucks()
         return
 
     pick = st.selectbox(f"Bonus ({len(shown)} match{'es' if len(shown) != 1 else ''})", shown["Effect"],
@@ -93,3 +128,6 @@ def render() -> None:
     st.dataframe(shown.drop(columns=["Codes"]), hide_index=True, width="stretch",
                  height=min(460, 38 * (len(shown) + 1)))
     st.caption("Weapon types: " + ", ".join(f"{code} = {name}" for code, name in wb.WEAPON_TYPE_NAMES.items()))
+
+    st.divider()
+    render_bunker_bucks()
