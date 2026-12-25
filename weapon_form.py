@@ -399,14 +399,3 @@ def render_forms(starting_cards: int = 2) -> None:
     if not st.session_state["wf_ids"]:
         st.info("No weapons yet. Add one to start comparing.")
     st.button("Add weapon", icon=":material/add:", on_click=add_row)
-
-
-def render_dictionary() -> None:
-    """The whole weapon bonus dictionary, for browsing."""
-    with st.expander("Weapon bonus dictionary (all bonuses)", expanded=False):
-        st.caption("Every bonus in the dictionary. Only the bonuses marked in the last column are used by the "
-                   "calculation so far and offered in the dropdowns; the rest are here for reference.")
-        frame = _dictionary_frame(wb.BONUSES)
-        frame["In calculation"] = ["Yes" if wb.is_calculated(b) else "Not yet" for b in wb.BONUSES]
-        st.dataframe(frame, width="stretch", height=420)
-        st.caption("Weapon types: " + ", ".join(f"{code} = {name}" for code, name in wb.WEAPON_TYPE_NAMES.items()))

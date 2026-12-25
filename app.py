@@ -22,6 +22,7 @@ import streamlit as st
 
 import app_data
 import body_map
+import dictionary_view
 import history_view
 import result_cache
 import torn_model as tm
@@ -480,7 +481,7 @@ defender_values = {}
 # Main page
 # ---------------------------------------------------------------------------
 
-tab_calculator, tab_history = st.tabs(["Calculator", "History"])
+tab_calculator, tab_dictionary, tab_history = st.tabs(["Calculator", "Bonus dictionary", "History"])
 
 with tab_calculator:
     st.title("🎯 Torn weapon calculator")
@@ -541,7 +542,6 @@ with tab_calculator:
                "ammo and no rate of fire or clip. Use Add weapon for each weapon you want to compare.")
     weapon_form.render_forms()
     weapon_records = weapon_form.current_records()
-    weapon_form.render_dictionary()
 
     options_left, options_right = st.columns(2)
     with options_left:
@@ -797,6 +797,9 @@ with tab_calculator:
                     column_config={"Damage": st.column_config.NumberColumn(format="%,d"),
                                    "Probability %": st.column_config.NumberColumn(format="%.2f")})
 
+
+with tab_dictionary:
+    dictionary_view.render()
 
 with tab_history:
     history_view.render(app_store(), weapon_form, set_field_states, PLAYER_FIELDS, DEFENDER_FIELDS)
