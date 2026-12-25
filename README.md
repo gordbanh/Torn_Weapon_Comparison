@@ -17,6 +17,7 @@ Compares weapons (Bleed / Deadeye / Expose) by expected turns to kill.
 - `body_map.py` - draws the body-part diagram used in the Per-hit damage breakdown (an SVG string, no Streamlit needed).
 - `weapon_form.py` - the Weapons section: one form per weapon (Base weapon, Damage, Accuracy, Bonus 1 and 2, automatic name),
   plus the code that turns the forms into `Weapon` objects and loads older settings files.
+- `dictionary_view.py` - the Bonus dictionary tab (search and filters).
 - `app_data.py`, `history_view.py` - presets and calculation history (local file plus Supabase) and the History tab.
 - `torn_sim.py` - the fight simulator used for weapons with streak, stack, first-turn or extra-action bonuses (rules in its docstring).
 - `weapon_bonuses.py` - the weapon bonus dictionary (all 52 bonuses from the spreadsheet) and which of them the
