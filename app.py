@@ -25,6 +25,7 @@ import body_map
 import dictionary_view
 import history_view
 import result_cache
+import torn_api
 import torn_model as tm
 import weapon_form
 
@@ -397,6 +398,21 @@ def preset_controls(kind: str, current: dict) -> str:
     return chosen + (" (modified)" if modified else "")
 
 
+def load_torn_listings() -> None:
+    """Button callback: fetch your Item Market listings and keep the Ranked War weapons in the session."""
+    try:
+        listings = torn_api.fetch_listings(st.session_state.get("torn_api_key", ""))
+    except torn_api.TornApiError as exc:
+        st.session_state["torn_message"] = ("error", str(exc))
+        return
+    weapons = torn_api.ranked_war_weapons(listings)
+    st.session_state["torn_listings"] = weapons
+    st.session_state["torn_message"] = (
+        "success" if weapons else "warning",
+        f"Read {len(listings)} listings: {len(weapons)} Ranked War weapon(s) found, the rest ignored."
+        + ("" if weapons else " Nothing matched; only weapons with a yellow, orange or red rarity count."))
+
+
 def run_batch(tasks: dict, parallel: bool, progress) -> dict:
     """tasks: {cache_key: args tuple}. Returns {cache_key: result dict or {'error': msg}}."""
     store = result_store()
@@ -535,8 +551,6 @@ with tab_calculator:
     if not armor_sets:
         armor_sets = list(tm.DEFAULT_ARMOR_SETS)
         st.warning("No valid armor sets, so the built-in ones are being used.")
-
-    history_view.render_picker(app_store(), weapon_form, set_field_states, PLAYER_FIELDS, DEFENDER_FIELDS)
 
     st.subheader("Weapons")
     st.caption("One form per weapon: choose a Base weapon, enter its Damage and Accuracy, then add up to two bonuses. "
@@ -826,6 +840,15 @@ with st.sidebar:
                        mime="application/json")
     st.file_uploader("Settings file", type="json", key="settings_upload")
     st.button("Load settings", on_click=apply_uploaded_settings)
+    with st.expander("Torn API · my Ranked War listings", expanded=False):
+        st.caption("Reads your own Item Market listings and keeps only your Ranked War weapons (yellow, orange or "
+                   "red). Use a Limited access key. The key is only used for this request in your current "
+                   "session: it is not saved anywhere. Then use the Torn button on a weapon form.")
+        st.text_input("Torn API key", type="password", key="torn_api_key", autocomplete="off")
+        st.button("Load my listings", on_click=load_torn_listings, disabled=not st.session_state.get("torn_api_key"))
+        torn_message = st.session_state.get("torn_message")
+        if torn_message:
+            getattr(st, torn_message[0])(torn_message[1])
     with st.expander("Saved results", expanded=False):
         store = result_store()
         st.caption(f"{len(store)} calculated results are saved, so unchanged weapons are not recalculated "

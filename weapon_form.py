@@ -15,6 +15,7 @@ import math
 import pandas as pd
 import streamlit as st
 
+import torn_api
 import torn_model as tm
 import weapon_bonuses as wb
 from weapon_presets import MELEE_WEAPONS, WEAPON_PRESETS
@@ -254,6 +255,29 @@ def import_from_history(row_id: int, label: str | None) -> None:
     st.session_state.pop(_key(row_id, "history_pick"), None)
 
 
+def _torn_choices() -> dict:
+    """{label: weapon} for the Torn dropdown: the Ranked War listings loaded in the sidebar."""
+    choices = {}
+    for weapon in st.session_state.get("torn_listings") or []:
+        text = torn_api.label(weapon)
+        while text in choices:
+            text += " "
+        choices[text] = weapon
+    return choices
+
+
+def import_from_torn(row_id: int, text: str | None) -> None:
+    """Fill a weapon form from a Torn Item Market listing (callback)."""
+    weapon = _torn_choices().get(text) if text else None
+    if weapon is None:
+        return
+    record, notes = torn_api.to_record(weapon)
+    _store(row_id, record)
+    st.session_state.pop(_key(row_id, "torn_pick"), None)
+    if notes:
+        st.toast("Imported, with notes: " + " ".join(notes), icon=":material/info:")
+
+
 def _forget(row_id: int) -> None:
     prefix = f"wf{row_id}_"
     for key in [k for k in st.session_state if k.startswith(prefix)]:
@@ -348,8 +372,8 @@ def _render_card(number: int, row_id: int) -> None:
     ss[key("_auto")] = automatic
 
     with st.container(border=True):
-        title_col, type_col, import_col, copy_col, remove_col = st.columns(
-            [3, 2.6, 2.2, 1.6, 1.9], vertical_alignment="center")
+        title_col, type_col, import_col, torn_col, copy_col, remove_col = st.columns(
+            [2.8, 2.5, 2.1, 1.5, 1.5, 1.8], vertical_alignment="center")
         title_col.markdown(f"**{(ss.get(key('name')) or '').strip() or f'Weapon {number}'}**")
         type_col.radio("Type", list(tm.WEAPON_TYPES), key=key("weapon_type"), horizontal=True,
                        label_visibility="collapsed",
@@ -368,6 +392,17 @@ def _render_card(number: int, row_id: int) -> None:
                           help="Replaces everything in this form with the saved weapon's specifications.")
             else:
                 st.caption("Nothing in your history yet. Calculate a weapon and it will appear here.")
+        torn_choices = _torn_choices()
+        with torn_col.popover("Torn", icon=":material/cloud_download:", width="stretch",
+                              help="Fill this form from one of your Ranked War weapons on the Torn Item Market."):
+            if torn_choices:
+                st.selectbox("My Ranked War weapon", list(torn_choices), index=None, key=key("torn_pick"),
+                             placeholder="Search your listings", help="Type to search by name or bonus.")
+                st.button("Import into this weapon", key=key("torn_import"), width="stretch",
+                          disabled=ss.get(key("torn_pick")) is None, on_click=import_from_torn,
+                          args=(row_id, ss.get(key("torn_pick"))))
+            else:
+                st.caption("Enter your API key under Torn API in the sidebar and press Load my listings.")
         copy_col.button("Copy", key=key("copy"), icon=":material/content_copy:", on_click=duplicate_row,
                         args=(row_id,), help="Duplicate this weapon", width="stretch")
         remove_col.button("Remove", key=key("remove"), icon=":material/delete:", on_click=remove_row,
