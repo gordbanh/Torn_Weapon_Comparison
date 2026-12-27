@@ -66,6 +66,56 @@ def _use_settings(entry: dict, set_field_states, player_fields, defender_fields)
                    "modified if they no longer match a saved preset).")
 
 
+def _quick_choices(entries: dict) -> dict:
+    """{label: entry} for the Calculator tab picker, newest first."""
+    ordered = sorted(entries.values(), key=lambda e: e.get("created_at", ""), reverse=True)[:500]
+    choices = {}
+    for entry in ordered:
+        ttk = (entry.get("result") or {}).get("expected_turns_to_kill")
+        label = (f"{entry.get('weapon_name', '?')}  |  {entry.get('weapon_type', '')}"
+                 + (f"  |  TTK {ttk:.2f}" if ttk else "")
+                 + f"  |  {entry.get('attacker_preset', '')} vs {entry.get('defender_preset', '')}"
+                 + f"  |  {entry.get('created_at', '')[:10]}")
+        while label in choices:
+            label += " "
+        choices[label] = entry
+    return choices
+
+
+def _quick_add(weapon_form, choices: dict, picked: list[str]) -> None:
+    _add_to_forms(weapon_form, [choices[label]["record"] for label in picked if label in choices])
+    st.session_state["calc_history_pick"] = []
+
+
+def _quick_settings(choices: dict, picked: list[str], set_field_states, player_fields, defender_fields) -> None:
+    if len(picked) == 1 and picked[0] in choices:
+        _use_settings(choices[picked[0]], set_field_states, player_fields, defender_fields)
+
+
+def render_picker(store, weapon_form, set_field_states, player_fields, defender_fields) -> None:
+    """History selector shown on the Calculator tab: pick saved weapons, add them to the forms."""
+    entries = store.get("history")
+    choices = _quick_choices(entries)
+    with st.expander(f"History · reuse a saved weapon ({len(choices)})", expanded=False):
+        message = st.session_state.pop("history_message", None)
+        if message:
+            getattr(st, message[0])(message[1])
+        if not choices:
+            st.caption("Nothing here yet. Calculate some weapons and they will appear.")
+            return
+        picked = st.multiselect("Saved weapons", list(choices), key="calc_history_pick",
+                                placeholder="Search your history (newest first)",
+                                help="Type to search by weapon name, type or preset. Pick one or several.")
+        add_col, settings_col = st.columns(2)
+        add_col.button("Add to weapon forms", width="stretch", key="calc_history_add", disabled=not picked,
+                       on_click=_quick_add, args=(weapon_form, choices, picked),
+                       help="Adds the picked weapons as new forms (or fills the blank form).")
+        settings_col.button("Use its Attacker and Defender", width="stretch", key="calc_history_settings",
+                            disabled=len(picked) != 1, on_click=_quick_settings,
+                            args=(choices, picked, set_field_states, player_fields, defender_fields),
+                            help="Pick one weapon to copy the attacker and defender numbers it was calculated with.")
+
+
 def _delete(store, ids: list[str]) -> None:
     store.delete("history", ids)
     st.session_state["history_message"] = ("success", f"Deleted {len(ids)} history entr{'y' if len(ids) == 1 else 'ies'}.")

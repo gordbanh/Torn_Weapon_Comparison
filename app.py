@@ -536,6 +536,8 @@ with tab_calculator:
         armor_sets = list(tm.DEFAULT_ARMOR_SETS)
         st.warning("No valid armor sets, so the built-in ones are being used.")
 
+    history_view.render_picker(app_store(), weapon_form, set_field_states, PLAYER_FIELDS, DEFENDER_FIELDS)
+
     st.subheader("Weapons")
     st.caption("One form per weapon: choose a Base weapon, enter its Damage and Accuracy, then add up to two bonuses. "
                "The weapon name fills in automatically (you can rename it). Choose Melee for a weapon with unlimited "
