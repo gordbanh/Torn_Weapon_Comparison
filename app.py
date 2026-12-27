@@ -25,6 +25,7 @@ import body_map
 import dictionary_view
 import history_view
 import result_cache
+import torn_api
 import torn_model as tm
 import weapon_form
 
@@ -395,6 +396,21 @@ def preset_controls(kind: str, current: dict) -> str:
     if modified:
         st.caption(":orange[Values differ from the saved preset.]")
     return chosen + (" (modified)" if modified else "")
+
+
+def load_torn_listings() -> None:
+    """Button callback: fetch your Item Market listings and keep the Ranked War weapons in the session."""
+    try:
+        listings = torn_api.fetch_listings(st.session_state.get("torn_api_key", ""))
+    except torn_api.TornApiError as exc:
+        st.session_state["torn_message"] = ("error", str(exc))
+        return
+    weapons = torn_api.ranked_war_weapons(listings)
+    st.session_state["torn_listings"] = weapons
+    st.session_state["torn_message"] = (
+        "success" if weapons else "warning",
+        f"Read {len(listings)} listings: {len(weapons)} Ranked War weapon(s) found, the rest ignored."
+        + ("" if weapons else " Nothing matched; only weapons with a yellow, orange or red rarity count."))
 
 
 def run_batch(tasks: dict, parallel: bool, progress) -> dict:
@@ -824,6 +840,15 @@ with st.sidebar:
                        mime="application/json")
     st.file_uploader("Settings file", type="json", key="settings_upload")
     st.button("Load settings", on_click=apply_uploaded_settings)
+    with st.expander("Torn API · my Ranked War listings", expanded=False):
+        st.caption("Reads your own Item Market listings and keeps only your Ranked War weapons (yellow, orange or "
+                   "red). Use a Limited access key. The key is only used for this request in your current "
+                   "session: it is not saved anywhere. Then use the Torn button on a weapon form.")
+        st.text_input("Torn API key", type="password", key="torn_api_key", autocomplete="off")
+        st.button("Load my listings", on_click=load_torn_listings, disabled=not st.session_state.get("torn_api_key"))
+        torn_message = st.session_state.get("torn_message")
+        if torn_message:
+            getattr(st, torn_message[0])(torn_message[1])
     with st.expander("Saved results", expanded=False):
         store = result_store()
         st.caption(f"{len(store)} calculated results are saved, so unchanged weapons are not recalculated "
