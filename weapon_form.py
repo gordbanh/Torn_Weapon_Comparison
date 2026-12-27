@@ -372,44 +372,45 @@ def _render_card(number: int, row_id: int) -> None:
     ss[key("_auto")] = automatic
 
     with st.container(border=True):
-        title_col, type_col, import_col, torn_col, copy_col, remove_col = st.columns(
-            [2.8, 2.5, 2.1, 1.5, 1.5, 1.8], vertical_alignment="center")
-        title_col.markdown(f"**{(ss.get(key('name')) or '').strip() or f'Weapon {number}'}**")
-        type_col.radio("Type", list(tm.WEAPON_TYPES), key=key("weapon_type"), horizontal=True,
-                       label_visibility="collapsed",
-                       help="Firearm uses rate of fire, clip size and reloads. Melee attacks once per turn with "
-                            "unlimited ammo, so it has no rate of fire or clip.")
-        choices = _history_choices()
-        with import_col.popover("From history", icon=":material/history:", width="stretch",
-                                help="Fill this form with a weapon you calculated before."):
-            if choices:
-                st.selectbox("Saved weapon", list(choices), index=None, key=key("history_pick"),
-                             placeholder="Search your history",
-                             help="Newest first. Type to search by name.")
-                st.button("Import into this weapon", key=key("history_import"), width="stretch",
-                          disabled=ss.get(key("history_pick")) is None, on_click=import_from_history,
-                          args=(row_id, ss.get(key("history_pick"))),
-                          help="Replaces everything in this form with the saved weapon's specifications.")
-            else:
-                st.caption("Nothing in your history yet. Calculate a weapon and it will appear here.")
-        torn_choices = _torn_choices()
-        with torn_col.popover("Torn", icon=":material/cloud_download:", width="stretch",
-                              help="Fill this form from one of your Ranked War weapons on the Torn Item Market."):
-            if torn_choices:
-                st.selectbox("My Ranked War weapon", list(torn_choices), index=None, key=key("torn_pick"),
-                             placeholder="Search your listings", help="Type to search by name or bonus.")
-                st.button("Import into this weapon", key=key("torn_import"), width="stretch",
-                          disabled=ss.get(key("torn_pick")) is None, on_click=import_from_torn,
-                          args=(row_id, ss.get(key("torn_pick"))))
-            else:
-                st.caption("Enter your API key under Torn API in the sidebar and press Load my listings.")
-        copy_col.button("Copy", key=key("copy"), icon=":material/content_copy:", on_click=duplicate_row,
-                        args=(row_id,), help="Duplicate this weapon", width="stretch")
-        remove_col.button("Remove", key=key("remove"), icon=":material/delete:", on_click=remove_row,
-                          args=(row_id,), help="Remove this weapon", width="stretch")
+        st.markdown(f"**{(ss.get(key('name')) or '').strip() or f'Weapon {number}'}**")
+        # One wrapping row of controls: on a phone they flow onto as many lines as they need.
+        with st.container(horizontal=True, vertical_alignment="center", key=key("row_header")):
+            st.radio("Type", list(tm.WEAPON_TYPES), key=key("weapon_type"), horizontal=True,
+                     label_visibility="collapsed", width="content",
+                     help="Firearm uses rate of fire, clip size and reloads. Melee attacks once per turn with "
+                          "unlimited ammo, so it has no rate of fire or clip.")
+            choices = _history_choices()
+            with st.popover("From history", icon=":material/history:", width="content",
+                            help="Fill this form with a weapon you calculated before."):
+                if choices:
+                    st.selectbox("Saved weapon", list(choices), index=None, key=key("history_pick"),
+                                 placeholder="Search your history",
+                                 help="Newest first. Type to search by name.")
+                    st.button("Import into this weapon", key=key("history_import"), width="stretch",
+                              disabled=ss.get(key("history_pick")) is None, on_click=import_from_history,
+                              args=(row_id, ss.get(key("history_pick"))),
+                              help="Replaces everything in this form with the saved weapon's specifications.")
+                else:
+                    st.caption("Nothing in your history yet. Calculate a weapon and it will appear here.")
+            torn_choices = _torn_choices()
+            with st.popover("Torn", icon=":material/cloud_download:", width="content",
+                            help="Fill this form from one of your Ranked War weapons on the Torn Item Market."):
+                if torn_choices:
+                    st.selectbox("My Ranked War weapon", list(torn_choices), index=None, key=key("torn_pick"),
+                                 placeholder="Search your listings", help="Type to search by name or bonus.")
+                    st.button("Import into this weapon", key=key("torn_import"), width="stretch",
+                              disabled=ss.get(key("torn_pick")) is None, on_click=import_from_torn,
+                              args=(row_id, ss.get(key("torn_pick"))))
+                else:
+                    st.caption("Enter your API key under Torn API in the sidebar and press Load my listings.")
+            st.button("Copy", key=key("copy"), icon=":material/content_copy:", on_click=duplicate_row,
+                      args=(row_id,), help="Duplicate this weapon", width="content")
+            st.button("Remove", key=key("remove"), icon=":material/delete:", on_click=remove_row,
+                      args=(row_id,), help="Remove this weapon", width="content")
 
+        main_row = st.container(key=key("row_main"))
         if firearm:
-            base_col, damage_col, accuracy_col, clip_col = st.columns([3, 1.4, 1.4, 1.2])
+            base_col, damage_col, accuracy_col, clip_col = main_row.columns([3, 1.4, 1.4, 1.2])
             base_col.selectbox("Base weapon", options, index=None, key=key("base_weapon"),
                                placeholder="Select a base weapon",
                                help="Fills in the rate of fire and clip size. Type to search.")
@@ -417,7 +418,7 @@ def _render_card(number: int, row_id: int) -> None:
                                   key=key("clip_size"),
                                   help="Rounds per clip. Filled in from the base weapon; edit to override.")
         else:
-            base_col, damage_col, accuracy_col = st.columns([3, 1.4, 1.4])
+            base_col, damage_col, accuracy_col = main_row.columns([3, 1.4, 1.4])
             base_col.selectbox("Base weapon", options, index=None, key=key("base_weapon"),
                                placeholder="Select a melee weapon",
                                help="Only names the weapon. Melee weapons have no rate of fire or clip size; "
@@ -427,7 +428,7 @@ def _render_card(number: int, row_id: int) -> None:
         accuracy_col.number_input("Accuracy", value=None, min_value=0.0, step=0.1, format="%.2f",
                                   placeholder="e.g. 59.50", key=key("weapon_accuracy"))
 
-        bonus_1_col, pct_1_col, bonus_2_col, pct_2_col = st.columns([3, 1.4, 3, 1.4])
+        bonus_1_col, pct_1_col, bonus_2_col, pct_2_col = st.container(key=key("row_bonus")).columns([3, 1.4, 3, 1.4])
         for slot, (bonus_col, pct_col) in enumerate(((bonus_1_col, pct_1_col), (bonus_2_col, pct_2_col)), start=1):
             bonus_col.selectbox(f"Bonus {slot}", wb.options(), index=None, key=key(f"bonus_{slot}"),
                                 placeholder="None",

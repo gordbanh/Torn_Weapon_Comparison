@@ -31,6 +31,22 @@ import weapon_form
 
 st.set_page_config(page_title="Torn weapon calculator", page_icon="🎯", layout="wide")
 
+# Layout CSS. The import popovers are as wide as their button by default, which cramps the dropdown, so they
+# get a fixed comfortable width (never wider than the screen). On a phone the weapon form rows keep two or
+# three fields per line instead of stacking every field on its own line.
+st.markdown("""
+<style>
+[data-testid="stPopoverBody"] { width: min(40rem, 92vw); max-width: 92vw; }
+@media (max-width: 640px) {
+  [class*="_row_main"] [data-testid="stColumn"] { min-width: 28% !important; flex: 1 1 28% !important; }
+  [class*="_row_main"] [data-testid="stColumn"]:first-child { min-width: 100% !important; flex: 1 1 100% !important; }
+  [class*="_row_bonus"] [data-testid="stColumn"] { min-width: 28% !important; flex: 1 1 28% !important; }
+  [class*="_row_preset"] [data-testid="stColumn"] { min-width: 30% !important; flex: 1 1 30% !important; }
+  [class*="_row_bonus"] [data-testid="stColumn"]:nth-child(odd) { min-width: 60% !important; flex: 2 1 60% !important; }
+}
+</style>
+""", unsafe_allow_html=True)
+
 # ---------------------------------------------------------------------------
 # Input definitions: (attribute, label, help, min, max, step, kind)
 # ---------------------------------------------------------------------------
@@ -383,7 +399,7 @@ def preset_controls(kind: str, current: dict) -> str:
                       "or Save as new to keep it under a new name.")
     chosen = st.session_state[f"{kind}_preset"]
     modified = not same_values(presets[chosen], current)
-    save_col, new_col, delete_col = st.columns(3)
+    save_col, new_col, delete_col = st.container(key=f"{kind}_row_preset").columns(3)
     save_col.button("Save", key=f"{kind}_save", disabled=not modified, width="stretch",
                     on_click=save_preset, args=(kind, chosen, dict(current)),
                     help="Overwrite this preset with the values below.")
