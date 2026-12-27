@@ -540,6 +540,7 @@ with tab_calculator:
     st.caption("One form per weapon: choose a Base weapon, enter its Damage and Accuracy, then add up to two bonuses. "
                "The weapon name fills in automatically (you can rename it). Choose Melee for a weapon with unlimited "
                "ammo and no rate of fire or clip. Use Add weapon for each weapon you want to compare.")
+    weapon_form.history_source = lambda: app_store().get("history")
     weapon_form.render_forms()
     weapon_records = weapon_form.current_records()
 
@@ -651,6 +652,8 @@ with tab_calculator:
                         app_store().put("history", entries)
                 st.session_state["results"] = {"rows": rows, "benchmark": benchmark_row,
                                                "signature": signature, "armor": armor_choice}
+                if rows and entries:
+                    st.rerun()      # redraw so "From history" on the weapon forms includes what was just calculated
 
     # ---------------------------------------------------------------------------
     # Results

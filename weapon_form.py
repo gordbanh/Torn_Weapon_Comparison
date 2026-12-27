@@ -224,6 +224,36 @@ def _store(row_id: int, record: dict) -> None:
     ss[_key(row_id, "_type_prev")] = record.get("weapon_type")
 
 
+# Set by the app: a function returning the saved history entries ({id: entry}), used by "Import from history".
+history_source = None
+
+
+def _history_choices() -> dict:
+    """{label: entry} for the history dropdown, newest first."""
+    entries = history_source() if history_source else {}
+    ordered = sorted(entries.values(), key=lambda e: e.get("created_at", ""), reverse=True)[:500]
+    choices = {}
+    for entry in ordered:
+        result = entry.get("result") or {}
+        ttk = result.get("expected_turns_to_kill")
+        label = (f"{entry.get('weapon_name', '?')}  |  {entry.get('weapon_type', '')}"
+                 + (f"  |  TTK {ttk:.2f}" if ttk else "") + f"  |  {entry.get('created_at', '')[:10]}")
+        while label in choices:
+            label += " "
+        choices[label] = entry
+    return choices
+
+
+def import_from_history(row_id: int, label: str | None) -> None:
+    """Fill a weapon form with the specifications of a saved history entry (callback)."""
+    entry = _history_choices().get(label) if label else None
+    if entry is None or not entry.get("record"):
+        return
+    records, _notes = migrate_records([entry["record"]])
+    _store(row_id, records[0])
+    st.session_state.pop(_key(row_id, "history_pick"), None)
+
+
 def _forget(row_id: int) -> None:
     prefix = f"wf{row_id}_"
     for key in [k for k in st.session_state if k.startswith(prefix)]:
@@ -318,12 +348,26 @@ def _render_card(number: int, row_id: int) -> None:
     ss[key("_auto")] = automatic
 
     with st.container(border=True):
-        title_col, type_col, copy_col, remove_col = st.columns([3.4, 3, 1.7, 2], vertical_alignment="center")
+        title_col, type_col, import_col, copy_col, remove_col = st.columns(
+            [3, 2.6, 2.2, 1.6, 1.9], vertical_alignment="center")
         title_col.markdown(f"**{(ss.get(key('name')) or '').strip() or f'Weapon {number}'}**")
         type_col.radio("Type", list(tm.WEAPON_TYPES), key=key("weapon_type"), horizontal=True,
                        label_visibility="collapsed",
                        help="Firearm uses rate of fire, clip size and reloads. Melee attacks once per turn with "
                             "unlimited ammo, so it has no rate of fire or clip.")
+        choices = _history_choices()
+        with import_col.popover("From history", icon=":material/history:", width="stretch",
+                                help="Fill this form with a weapon you calculated before."):
+            if choices:
+                st.selectbox("Saved weapon", list(choices), index=None, key=key("history_pick"),
+                             placeholder="Search your history",
+                             help="Newest first. Type to search by name.")
+                st.button("Import into this weapon", key=key("history_import"), width="stretch",
+                          disabled=ss.get(key("history_pick")) is None, on_click=import_from_history,
+                          args=(row_id, ss.get(key("history_pick"))),
+                          help="Replaces everything in this form with the saved weapon's specifications.")
+            else:
+                st.caption("Nothing in your history yet. Calculate a weapon and it will appear here.")
         copy_col.button("Copy", key=key("copy"), icon=":material/content_copy:", on_click=duplicate_row,
                         args=(row_id,), help="Duplicate this weapon", width="stretch")
         remove_col.button("Remove", key=key("remove"), icon=":material/delete:", on_click=remove_row,
